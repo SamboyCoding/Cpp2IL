@@ -505,14 +505,14 @@ public static class IlGenerator
 
                 // Float arithmetic on a promoted integer operand needs an explicit conversion, so both
                 // operands are coerced to the (float) result type. A no-op when they already match.
-                var floatConversion = FloatArithmeticConversion(instruction);
+                var (conv1, conv2) = FloatConversionFor(instruction);
 
                 LoadOperand(instruction.Operands[1], method, locals, writeLine);
-                if (floatConversion is { } conv1)
-                    instructions.Add(conv1);
+                if (conv1 is { } c1)
+                    instructions.Add(c1);
                 LoadOperand(instruction.Operands[2], method, locals, writeLine);
-                if (floatConversion is { } conv2)
-                    instructions.Add(conv2);
+                if (conv2 is { } c2)
+                    instructions.Add(c2);
 
                 switch (instruction.OpCode)
                 {
@@ -611,6 +611,70 @@ public static class IlGenerator
 
         return null;
     }
+
+    /// <summary>
+    /// Returns the conversion each side of a binary operation needs, or null for a side that needs none.
+    /// </summary>
+    /// <remarks>
+    /// Arithmetic converts both sides to the result type. A comparison has no float result, but the CLR still
+    /// requires both sides to agree, and comparing a float against an integer - a literal zero, an int local or
+    /// an int field - is extremely common in IL2CPP output. Left alone that emits clt/ceq over an F4 and an I4,
+    /// which is invalid IL. Only the non-float side is converted, and only when it is an integer literal, an
+    /// integer-typed local or field, or a local whose type is not yet known.
+    /// </remarks>
+    private static (CilOpCode? Left, CilOpCode? Right) FloatConversionFor(Instruction instruction)
+    {
+        // A field read is an operand in its own right, and comparing a float against an int *field* is as
+        // common as comparing it against a literal, so both need the int side widened before the compare.
+        static TypeAnalysisContext? TypeOf(IOperand operand) => operand switch
+        {
+            LocalVariable local => local.Type,
+            FieldReference field => field.Field.FieldType,
+            _ => null,
+        };
+
+        static CilOpCode? FloatConversionOf(IOperand operand) => TypeOf(operand)?.FullName switch
+        {
+            "System.Single" => CilOpCodes.Conv_R4,
+            "System.Double" => CilOpCodes.Conv_R8,
+            _ => null,
+        };
+
+        static bool IsIntegerName(string? name) => name is
+            "System.Int32" or "System.Int64" or "System.UInt32" or "System.UInt64" or
+            "System.Int16" or "System.UInt16" or "System.Byte" or "System.SByte" or "System.IntPtr" or "System.UIntPtr";
+
+        static bool IsIntegerLike(IOperand operand) => operand switch
+        {
+            Immediate => true,
+            LocalVariable local => local.Type is null || IsIntegerName(local.Type.FullName),
+            FieldReference field => IsIntegerName(field.Field.FieldType.FullName),
+            _ => false,
+        };
+
+        if (instruction.Operands.Count < 3)
+            return (null, null);
+
+        var arithmetic = FloatArithmeticConversion(instruction);
+        if (arithmetic is { } arithmeticConversion)
+            return (arithmeticConversion, arithmeticConversion);
+
+        if (instruction.OpCode is not (OpCode.CheckEqual or OpCode.CheckNotEqual or OpCode.CheckGreater
+            or OpCode.CheckGreaterOrEqual or OpCode.CheckLess or OpCode.CheckLessOrEqual))
+            return (null, null);
+
+        var left = instruction.Operands[1];
+        var right = instruction.Operands[2];
+        var leftFloat = FloatConversionOf(left);
+        var rightFloat = FloatConversionOf(right);
+
+        if (leftFloat is null && rightFloat is null)
+            return (null, null);
+
+        return (leftFloat ?? (IsIntegerLike(left) ? rightFloat : null),
+                rightFloat ?? (IsIntegerLike(right) ? leftFloat : null));
+    }
+
 
     private static CilOpCode? FloatArithmeticConversion(Instruction instruction)
     {
