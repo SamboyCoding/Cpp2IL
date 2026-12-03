@@ -7,7 +7,9 @@ using AsmResolver.PE.DotNet.Metadata.Tables;
 using Cpp2IL.Core.Graphs;
 using Cpp2IL.Core.ISIL;
 using Cpp2IL.Core.Model.Contexts;
+using Cpp2IL.Core.Utils.AsmResolver;
 using ReflectionMethodAttributes = System.Reflection.MethodAttributes;
+using ReflectionFieldAttributes = System.Reflection.FieldAttributes;
 using static Cpp2IL.Core.Tests.TestOperands;
 
 namespace Cpp2IL.Core.Tests;
@@ -51,6 +53,38 @@ public class IlGeneratorFloatComparisonTests
 
         Assert.That(isIntegerConstant, Is.False,
             $"an unconverted integer operand next to clt is what makes the body invalid, got {previous.OpCode}");
+    }
+
+    [Test]
+    public void ComparisonAgainstIntegerField_ConvertsBeforeComparing()
+    {
+        var appContext = Cpp2IlApi.CurrentAppContext!;
+        var caller = NewCaller(appContext, out var callerMethodDef);
+
+        // The integer side is a field read rather than a literal: the helper has to look through the
+        // FieldReference operand to find the declared type, which is a different code path.
+        var intField = new InjectedFieldAnalysisContext("count", appContext.SystemTypes.SystemInt32Type,
+            ReflectionFieldAttributes.Public, appContext.SystemTypes.SystemObjectType);
+
+        // The emitter resolves a field through its AsmResolver counterpart, so the injected field needs one.
+        var fieldDef = new FieldDefinition("count", (FieldAttributes)ReflectionFieldAttributes.Public,
+            appContext.SystemTypes.SystemInt32Type.ToTypeSignature());
+        intField.PutExtraData("AsmResolverField", fieldDef);
+
+        var instance = new LocalVariable("o", new Register(null, "o"), appContext.SystemTypes.SystemObjectType);
+        var f = new LocalVariable("f", new Register(null, "f"), appContext.SystemTypes.SystemSingleType);
+        var result = new LocalVariable("r", new Register(null, "r"), appContext.SystemTypes.SystemBooleanType);
+
+        Run(caller, callerMethodDef, [
+            new(0, OpCode.Move, f, new FloatLiteral(1.0f)),
+            new(1, OpCode.CheckLess, result, f, new FieldReference(intField, instance, 0)),
+            new(2, OpCode.Return),
+        ], [instance, f]);
+
+        var instructions = callerMethodDef.CilMethodBody!.Instructions;
+
+        Assert.That(instructions.Any(i => i.OpCode == CilOpCodes.Conv_R4), Is.True,
+            "an integer field on one side of a float comparison must be widened too");
     }
 
     [Test]
