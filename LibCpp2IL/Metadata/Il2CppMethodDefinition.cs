@@ -10,8 +10,8 @@ public class Il2CppMethodDefinition : ReadableClass
 {
     public int nameIndex;
     public Il2CppVariableWidthIndex<Il2CppTypeDefinition> declaringTypeIdx;
-    public Il2CppVariableWidthIndex<Il2CppType> returnTypeIdx;
-    [Version(Min = 31)] public uint returnParameterToken;
+    public Il2CppVariableWidthIndex<Il2CppType> returnTypeIdx; //Not stored from v112, read from the signature blob by Il2CppMetadata
+    [Version(Min = 31)] public uint returnParameterToken; //Not stored from v112, computed by Il2CppMetadata
     public Il2CppVariableWidthIndex<Il2CppParameterDefinition> parameterStart;
     [Version(Max = 24)] public int customAttributeIndex;
     public Il2CppVariableWidthIndex<Il2CppGenericContainer> genericContainerIndex;
@@ -20,11 +20,22 @@ public class Il2CppMethodDefinition : ReadableClass
     [Version(Max = 24.15f)] public int delegateWrapperIndex;
     [Version(Max = 24.15f)] public int rgctxStartIndex;
     [Version(Max = 24.15f)] public int rgctxCount;
-    public uint token;
+    public uint token; //Not stored from v112, computed by Il2CppMetadata
     public ushort flags;
     public ushort iflags;
     public ushort slot;
-    public ushort parameterCount;
+    public ushort parameterCount; //Not stored from v112, read from the signature blob by Il2CppMetadata
+    [Version(Min = 112)] public int methodSigOffset;
+
+    /// <summary>
+    /// v112 marks a method whose return parameter has a parameter definition (at parameterStart - 1) with this iflags bit. It is stripped from <see cref="iflags"/>.
+    /// </summary>
+    internal const ushort HasReturnParameterDefFlag = 0x4000;
+
+    /// <summary>
+    /// v112+: the parameters with the types and tokens from the method signature. Set by Il2CppMetadata.
+    /// </summary>
+    internal Il2CppParameterDefinition[]? ParametersFromSignature;
 
     public MethodAttributes Attributes => (MethodAttributes)flags;
 
@@ -121,6 +132,9 @@ public class Il2CppMethodDefinition : ReadableClass
     {
         get
         {
+            if (ParametersFromSignature != null)
+                return ParametersFromSignature;
+
             if (parameterStart.IsNull || parameterCount == 0)
                 return [];
 
@@ -153,13 +167,13 @@ public class Il2CppMethodDefinition : ReadableClass
                     {
                         var paramType = OwningContext.Binary.GetType(paramDef.typeIndex);
                         var paramFlags = (ParameterAttributes)paramType.Attrs;
-                        var paramDefaultData = (paramFlags & ParameterAttributes.HasDefault) != 0 
+                        var paramDefaultData = (paramFlags & ParameterAttributes.HasDefault) != 0 && parameterStart.IsNonNull
                             ? OwningContext.Metadata.GetParameterDefaultValueFromIndex(Il2CppVariableWidthIndex<Il2CppParameterDefinition>.MakeTemporaryForFixedWidthUsage(parameterStart.Value + idx)) //DynamicWidth: value is computed so temp usage is ok
                             : null;
                         return new Il2CppParameterReflectionData
                         {
                             Type = LibCpp2ILUtils.GetTypeReflectionData(paramType)!,
-                            ParameterName = OwningContext.Metadata.GetStringFromIndex(paramDef.nameIndex),
+                            ParameterName = paramDef.nameIndex < 0 ? string.Empty : OwningContext.Metadata.GetStringFromIndex(paramDef.nameIndex),
                             Attributes = paramFlags,
                             RawType = paramType,
                             DefaultValue = paramDefaultData == null ? null : LibCpp2ILUtils.GetDefaultValue(paramDefaultData.dataIndex, paramDefaultData.typeIndex, OwningContext),
@@ -193,10 +207,14 @@ public class Il2CppMethodDefinition : ReadableClass
         reader.Position = pos;
 
         declaringTypeIdx = Il2CppVariableWidthIndex<Il2CppTypeDefinition>.Read(reader);
-        returnTypeIdx = Il2CppVariableWidthIndex<Il2CppType>.Read(reader);
 
-        if (IsAtLeast(31))
-            returnParameterToken = reader.ReadUInt32();
+        if (IsLessThan(112))
+        {
+            returnTypeIdx = Il2CppVariableWidthIndex<Il2CppType>.Read(reader);
+
+            if (IsAtLeast(31))
+                returnParameterToken = reader.ReadUInt32();
+        }
 
         parameterStart = Il2CppVariableWidthIndex<Il2CppParameterDefinition>.Read(reader);
 
@@ -214,11 +232,50 @@ public class Il2CppMethodDefinition : ReadableClass
             rgctxCount = reader.ReadInt32();
         }
 
-        token = reader.ReadUInt32();
+        if (IsLessThan(112))
+            token = reader.ReadUInt32();
 
         flags = reader.ReadUInt16();
         iflags = reader.ReadUInt16();
         slot = reader.ReadUInt16();
-        parameterCount = reader.ReadUInt16();
+
+        if (IsLessThan(112))
+            parameterCount = reader.ReadUInt16();
+        else
+            methodSigOffset = reader.ReadInt32();
+    }
+
+    /// <summary>
+    /// v112+: fills the fields that the metadata no longer stores per method, from the signature blob and the method's global position.
+    /// </summary>
+    internal void ApplySignature(Il2CppVariableWidthIndex<Il2CppType> returnType, Il2CppVariableWidthIndex<Il2CppType>[] parameterTypes, uint methodToken, Il2CppParameterDefinition[] parameterDefs)
+    {
+        returnTypeIdx = returnType;
+        parameterCount = (ushort)parameterTypes.Length;
+        token = methodToken;
+
+        const uint paramDefTokenType = 0x08000000;
+        var hasReturnParameterDef = (iflags & HasReturnParameterDefFlag) != 0;
+        iflags = (ushort)(iflags & ~HasReturnParameterDefFlag);
+        returnParameterToken = hasReturnParameterDef ? paramDefTokenType | (uint)parameterStart.Value : paramDefTokenType;
+
+        var parameters = new Il2CppParameterDefinition[parameterTypes.Length];
+        for (var i = 0; i < parameterTypes.Length; i++)
+        {
+            //Parameter tokens are rebuilt from the global parameter index, as the runtime does
+            var parameterToken = paramDefTokenType | (uint)(parameterStart.Value + i + 1);
+            if (parameterStart.IsNull)
+            {
+                parameters[i] = Il2CppParameterDefinition.CreateUnnamed(MetadataVersion, parameterTypes[i], parameterToken);
+                continue;
+            }
+
+            var definition = parameterDefs[parameterStart.Value + i];
+            definition.typeIndex = parameterTypes[i];
+            definition.token = parameterToken;
+            parameters[i] = definition;
+        }
+
+        ParametersFromSignature = parameters;
     }
 }
