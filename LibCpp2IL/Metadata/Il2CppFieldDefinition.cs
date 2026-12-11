@@ -8,7 +8,7 @@ public class Il2CppFieldDefinition : ReadableClass
     public int nameIndex;
     public Il2CppVariableWidthIndex<Il2CppType> typeIndex;
     [Version(Max = 24)] public int customAttributeIndex;
-    public uint token;
+    public uint token; //Not stored from v112, computed by Il2CppMetadata
 
     public string? Name { get; private set; }
 
@@ -70,6 +70,7 @@ public class Il2CppFieldDefinition : ReadableClass
         typeIndex = Il2CppVariableWidthIndex<Il2CppType>.Read(reader);
         if (IsAtMost(24f))
             customAttributeIndex = reader.ReadInt32();
-        token = reader.ReadUInt32();
+        if (IsLessThan(112)) //v112+: computed from the image's field start by Il2CppMetadata
+            token = reader.ReadUInt32();
     }
 }
