@@ -29,6 +29,12 @@ public class Il2CppImageDefinition : ReadableClass
 
     [Version(Min = 108)] public uint staticConstructorCount;
 
+    //v112 stops storing member tokens. These global indices of the image's first member rebuild them.
+    [Version(Min = 112)] public int fieldStart;
+    [Version(Min = 112)] public int propertyStart;
+    [Version(Min = 112)] public int eventStart;
+    [Version(Min = 112)] public Il2CppVariableWidthIndex<Il2CppMethodDefinition> methodStart;
+
     public string? Name => OwningContext.Metadata.GetStringFromIndex(nameIndex);
 
     public Il2CppTypeDefinition[] Types => Enumerable
@@ -79,6 +85,14 @@ public class Il2CppImageDefinition : ReadableClass
             rgctxRangesCount = reader.ReadUInt32();
             staticConstructorStart = Il2CppVariableWidthIndex<Il2CppTypeDefinition>.Read(reader);
             staticConstructorCount = reader.ReadUInt32();
+
+            if (IsAtLeast(112))
+            {
+                fieldStart = reader.ReadInt32();
+                propertyStart = reader.ReadInt32();
+                eventStart = reader.ReadInt32();
+                methodStart = Il2CppVariableWidthIndex<Il2CppMethodDefinition>.Read(reader);
+            }
         }
     }
 }

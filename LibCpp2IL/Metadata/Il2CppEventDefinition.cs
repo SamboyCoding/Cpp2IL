@@ -14,7 +14,7 @@ public class Il2CppEventDefinition : ReadableClass
     public Il2CppVariableWidthIndex<Il2CppMethodDefinition> remove;
     public Il2CppVariableWidthIndex<Il2CppMethodDefinition> raise;
     [Version(Max = 24)] public int customAttributeIndex; //Not in 24.1 or 24.2
-    public uint token;
+    public uint token; //Not stored from v112, computed by Il2CppMetadata
 
     [NonSerialized] private Il2CppTypeDefinition? _type;
 
@@ -37,11 +37,11 @@ public class Il2CppEventDefinition : ReadableClass
 
     public EventAttributes EventAttributes => (EventAttributes)RawType!.Attrs;
 
-    public Il2CppMethodDefinition? Adder => add.IsNull || DeclaringType == null ? null : OwningContext.Metadata.GetMethodDefinitionFromIndex(DeclaringType.FirstMethodIdx + add);
+    public Il2CppMethodDefinition? Adder => add.IsNull || DeclaringType == null ? null : DeclaringType.GetMethodAtLocalIndex(add.Value);
 
-    public Il2CppMethodDefinition? Remover => remove.IsNull || DeclaringType == null ? null : OwningContext.Metadata.GetMethodDefinitionFromIndex(DeclaringType.FirstMethodIdx + remove);
+    public Il2CppMethodDefinition? Remover => remove.IsNull || DeclaringType == null ? null : DeclaringType.GetMethodAtLocalIndex(remove.Value);
 
-    public Il2CppMethodDefinition? Invoker => raise.IsNull || DeclaringType == null ? null : OwningContext.Metadata.GetMethodDefinitionFromIndex(DeclaringType.FirstMethodIdx + raise);
+    public Il2CppMethodDefinition? Invoker => raise.IsNull || DeclaringType == null ? null : DeclaringType.GetMethodAtLocalIndex(raise.Value);
 
     public bool IsStatic
     {
@@ -71,6 +71,7 @@ public class Il2CppEventDefinition : ReadableClass
         raise = Il2CppVariableWidthIndex<Il2CppMethodDefinition>.Read(reader);
         if (IsAtMost(24f))
             customAttributeIndex = reader.ReadInt32();
-        token = reader.ReadUInt32();
+        if (IsLessThan(112)) //v112+: computed from the image's event start by Il2CppMetadata
+            token = reader.ReadUInt32();
     }
 }
