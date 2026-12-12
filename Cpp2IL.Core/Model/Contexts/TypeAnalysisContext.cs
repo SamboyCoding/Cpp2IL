@@ -82,7 +82,7 @@ public class TypeAnalysisContext : HasGenericParameters, ITypeInfoProvider, ISIL
         null => null,
         _ when DefaultAttributes.HasFlag(TypeAttributes.Interface) => null,
         //From v35, an enum's parent index holds its underlying type, and libil2cpp sets the parent to System.Enum
-        { IsEnumType: true } when AppContext.MetadataVersion >= 35 => AppContext.ResolveContextForType(AppContext.LibCpp2IlContext.ReflectionCache.GetTypeByFullName("System.Enum")),
+        { IsEnumType: true } when AppContext.MetadataVersion >= 35 => AppContext.SystemTypes.EnumType,
         _ => AppContext.ResolveIl2CppType(Definition.RawBaseType),
     };
 
