@@ -30,7 +30,7 @@ jobs:
                 uses: actions/github-script@v9
                 with:
                     script: |
-                        core.setOutput("extension", "${{ matrix.runtimeIdentifier }}" === "win-x64" ? ".exe" : "");
+                        core.setOutput("extension", "${{ matrix.runtimeIdentifier }}".startsWith("win-") ? ".exe" : "");
                         
                         let gitHash = "${{ steps.git-vars.outputs.git_hash }}";
                         let runNumber = "${{ github.run_number }}";
