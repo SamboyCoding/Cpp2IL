@@ -282,7 +282,10 @@ public static class AsmResolverAssemblyPopulator
                     CopyCustomAttributes(field, field.GetExtraData<FieldDefinition>("AsmResolverField")!.CustomAttributes);
 
                 foreach (var property in type.Properties)
-                    CopyCustomAttributes(property, property.GetExtraData<PropertyDefinition>("AsmResolverProperty")!.CustomAttributes);
+                {
+                    if (HasAccessor(property))
+                        CopyCustomAttributes(property, property.GetExtraData<PropertyDefinition>("AsmResolverProperty")!.CustomAttributes);
+                }
 
                 foreach (var eventDefinition in type.Events)
                     CopyCustomAttributes(eventDefinition, eventDefinition.GetExtraData<EventDefinition>("AsmResolverEvent")!.CustomAttributes);
@@ -428,10 +431,16 @@ public static class AsmResolverAssemblyPopulator
         }
     }
 
+    // IL2CPP can retain a property after stripping both accessors, leaving no way to infer its signature.
+    private static bool HasAccessor(PropertyAnalysisContext property) => property.Getter != null || property.Setter != null;
+
     private static void CopyPropertiesInType(TypeAnalysisContext typeContext, TypeDefinition ilTypeDefinition)
     {
         foreach (var propertyCtx in typeContext.Properties)
         {
+            if (!HasAccessor(propertyCtx))
+                continue;
+
             var propertyTypeSig = propertyCtx.ToTypeSignature();
             var propertySignature = propertyCtx.IsStatic
                 ? PropertySignature.CreateStatic(propertyTypeSig)
