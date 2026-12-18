@@ -6,7 +6,9 @@ using AsmResolver;
 using AsmResolver.DotNet;
 using AsmResolver.DotNet.Builder;
 using AsmResolver.DotNet.Signatures;
+using Cpp2IL.Core.Model.Contexts;
 using Cpp2IL.Core.OutputFormats;
+using LibCpp2IL.Metadata;
 
 namespace Cpp2IL.Core.Tests;
 
@@ -30,6 +32,28 @@ public class DllOutputTests
                 });
             }
         }
+    }
+
+    [Test]
+    public void PropertiesWithoutAccessorsAreSkipped()
+    {
+        var appContext = TestGameLoader.LoadSimple2019Game();
+        var stringType = appContext.SystemTypes.SystemStringType;
+        var expectedNames = stringType.Properties.Select(p => p.Name).ToArray();
+        var definition = new Il2CppPropertyDefinition
+        {
+            get = Il2CppVariableWidthIndex<Il2CppMethodDefinition>.Null,
+            set = Il2CppVariableWidthIndex<Il2CppMethodDefinition>.Null,
+        };
+        var stripped = new PropertyAnalysisContext(definition, stringType) { Name = "Stripped" };
+        stringType.Properties.Insert(0, stripped);
+
+        var assemblies = new AsmResolverDllOutputFormatEmpty().BuildAssemblies(appContext);
+
+        var mscorlib = assemblies.Single(a => a.Name == "mscorlib").ManifestModule!;
+        var output = mscorlib.TopLevelTypes.Single(t => t.FullName == "System.String");
+        Assert.That(output.Properties.Select(p => p.Name!.ToString()), Is.EqualTo(expectedNames));
+        Assert.That(stringType.Properties[0], Is.SameAs(stripped));
     }
 
     [Test]
