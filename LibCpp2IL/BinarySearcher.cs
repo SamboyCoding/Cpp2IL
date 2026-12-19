@@ -114,21 +114,24 @@ public class BinarySearcher(Il2CppBinary binary, Il2CppMetadata metadata, int me
     internal ulong FindCodeRegistrationPost2019()
     {
         //Works only on >=24.2
-        var mscorlibs = FindAllStrings("mscorlib.dll\0").Select(idx => binary.MapRawAddressToVirtual(idx)).ToList();
+        var coreName = metadata.imageDefinitions.Any(image => metadata.GetStringFromIndex(image.nameIndex) == "System.Private.CoreLib.dll")
+            ? "System.Private.CoreLib.dll"
+            : "mscorlib.dll";
+        var coreNames = FindAllStrings(coreName + "\0").Select(idx => binary.MapRawAddressToVirtual(idx)).ToList();
 
-        LibLogger.VerboseNewline($"\t\t\tFound {mscorlibs.Count} occurrences of mscorlib.dll: [{string.Join(", ", mscorlibs.Select(p => p.ToString("X")))}]");
+        LibLogger.VerboseNewline($"\t\t\tFound {coreNames.Count} occurrences of {coreName}: [{string.Join(", ", coreNames.Select(p => p.ToString("X")))}]");
 
-        var pMscorlibCodegenModule = FindAllMappedWords(mscorlibs).ToList(); //CodeGenModule address will be in here
+        var pCoreCodegenModule = FindAllMappedWords(coreNames).ToList(); //CodeGenModule address will be in here
 
-        LibLogger.VerboseNewline($"\t\t\tFound {pMscorlibCodegenModule.Count} potential codegen modules for mscorlib: [{string.Join(", ", pMscorlibCodegenModule.Select(p => p.ToString("X")))}]");
+        LibLogger.VerboseNewline($"\t\t\tFound {pCoreCodegenModule.Count} potential codegen modules for {coreName}: [{string.Join(", ", pCoreCodegenModule.Select(p => p.ToString("X")))}]");
 
-        var pMscorlibCodegenEntryInCodegenModulesList = FindAllMappedWords(pMscorlibCodegenModule).ToList(); //CodeGenModules list address will be in here
+        var pCoreCodegenEntryInCodegenModulesList = FindAllMappedWords(pCoreCodegenModule).ToList(); //CodeGenModules list address will be in here
 
-        LibLogger.VerboseNewline($"\t\t\tFound {pMscorlibCodegenEntryInCodegenModulesList.Count} address for potential codegen modules in potential codegen module lists: [{string.Join(", ", pMscorlibCodegenEntryInCodegenModulesList.Select(p => p.ToString("X")))}]");
+        LibLogger.VerboseNewline($"\t\t\tFound {pCoreCodegenEntryInCodegenModulesList.Count} address for potential codegen modules in potential codegen module lists: [{string.Join(", ", pCoreCodegenEntryInCodegenModulesList.Select(p => p.ToString("X")))}]");
 
-        if (pMscorlibCodegenEntryInCodegenModulesList.Count == 0)
+        if (pCoreCodegenEntryInCodegenModulesList.Count == 0)
         {
-            LibLogger.ErrorNewline("\t\t\tNo codegen modules found for mscorlib! Aborting search.");
+            LibLogger.ErrorNewline($"\t\t\tNo codegen modules found for {coreName}! Aborting search.");
             return 0;
         }
 
@@ -137,18 +140,18 @@ public class BinarySearcher(Il2CppBinary binary, Il2CppMetadata metadata, int me
         List<ulong>? pCodegenModules = null;
         if (metadata.MetadataVersion < 27f)
         {
-            //Pre-v27, mscorlib is the first codegen module, so *MscorlibCodegenEntryInCodegenModulesList == g_CodegenModules, so we can just find a pointer to this.
-            if (pMscorlibCodegenEntryInCodegenModulesList.Count == 1)
+            //Pre-v27, mscorlib is the first codegen module, so *CoreCodegenEntryInCodegenModulesList == g_CodegenModules, so we can just find a pointer to this.
+            if (pCoreCodegenEntryInCodegenModulesList.Count == 1)
                 //Small optimisation in the case of only one ptr
-                pCodegenModules = FindAllMappedWords(pMscorlibCodegenEntryInCodegenModulesList[0]).ToList();
+                pCodegenModules = FindAllMappedWords(pCoreCodegenEntryInCodegenModulesList[0]).ToList();
             else
-                pCodegenModules = FindAllMappedWords(pMscorlibCodegenEntryInCodegenModulesList).ToList();
+                pCodegenModules = FindAllMappedWords(pCoreCodegenEntryInCodegenModulesList).ToList();
         }
         else
         {
             //but in v27 it's close to the LAST codegen module (winrt.dll is an exception), so we need to work back until we find an xref.
             var sanityCheckNumberOfModules = Math.Min(400, metadata.imageDefinitions.Length);
-            var pSomewhereInCodegenModules = pMscorlibCodegenEntryInCodegenModulesList.AsEnumerable();
+            var pSomewhereInCodegenModules = pCoreCodegenEntryInCodegenModulesList.AsEnumerable();
             var numModuleDefs = metadata.imageDefinitions.Length;
             var initialBacktrack = numModuleDefs - 10;
 
@@ -192,7 +195,7 @@ public class BinarySearcher(Il2CppBinary binary, Il2CppMetadata metadata, int me
             if (backtrackedModules.Count < 1)
             {
                 LibLogger.WarnNewline($"Hit backtrack limit of {sanityCheckNumberOfModules} modules and still didn't find a valid pCodegenModules pointer. Switching to the fallback non-backtracked search");
-                pSomewhereInCodegenModules = pMscorlibCodegenEntryInCodegenModulesList.AsEnumerable();
+                pSomewhereInCodegenModules = pCoreCodegenEntryInCodegenModulesList.AsEnumerable();
                 var unbacktrackedModules = FindCodegenModules(0);
                 if (unbacktrackedModules.Count < 1)
                 {

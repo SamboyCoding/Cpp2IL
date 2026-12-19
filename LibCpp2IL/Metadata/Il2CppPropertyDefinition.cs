@@ -12,7 +12,7 @@ public class Il2CppPropertyDefinition : ReadableClass, IIl2CppTokenProvider
     public Il2CppVariableWidthIndex<Il2CppMethodDefinition> set;
     public uint attrs;
     [Version(Max = 24)] public int customAttributeIndex;
-    public uint token;
+    public uint token; //Not stored from v112, computed by Il2CppMetadata
 
     [NonSerialized] private Il2CppTypeDefinition? _type;
 
@@ -33,9 +33,9 @@ public class Il2CppPropertyDefinition : ReadableClass, IIl2CppTokenProvider
 
     public string? Name { get; private set; }
 
-    public Il2CppMethodDefinition? Getter => get.IsNull || DeclaringType == null ? null : OwningContext.Metadata.GetMethodDefinitionFromIndex(DeclaringType.FirstMethodIdx + get);
+    public Il2CppMethodDefinition? Getter => get.IsNull || DeclaringType == null ? null : DeclaringType.GetMethodAtLocalIndex(get.Value);
 
-    public Il2CppMethodDefinition? Setter => set.IsNull || DeclaringType == null ? null : OwningContext.Metadata.GetMethodDefinitionFromIndex(DeclaringType.FirstMethodIdx + set);
+    public Il2CppMethodDefinition? Setter => set.IsNull || DeclaringType == null ? null : DeclaringType.GetMethodAtLocalIndex(set.Value);
 
     public Il2CppTypeReflectionData? PropertyType => Getter == null ? Setter!.Parameters![0].Type : Getter!.ReturnType;
 
@@ -60,6 +60,7 @@ public class Il2CppPropertyDefinition : ReadableClass, IIl2CppTokenProvider
         if (IsAtMost(24f))
             customAttributeIndex = reader.ReadInt32();
 
-        token = reader.ReadUInt32();
+        if (IsLessThan(112)) //v112+: computed from the image's property start by Il2CppMetadata
+            token = reader.ReadUInt32();
     }
 }
