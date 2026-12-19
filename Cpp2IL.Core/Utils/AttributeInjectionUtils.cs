@@ -91,9 +91,9 @@ public static class AttributeInjectionUtils
 
     private static void ApplyAttributeUsageAttribute(ApplicationAnalysisContext appContext, MultiAssemblyInjectedType multiAssemblyInjectedType, AttributeTargets attributeTargets, bool allowMultiple)
     {
-        var mscorlibAssembly = appContext.GetAssemblyByName("mscorlib") ?? throw new("Could not find mscorlib");
-        var targetsEnumType = GetAttributeTargetsType(mscorlibAssembly);
-        var usageAttribute = mscorlibAssembly.GetTypeByFullName($"System.{nameof(AttributeUsageAttribute)}") ?? throw new("Could not find AttributeUsageAttribute");
+        var coreLibrary = appContext.CoreLibrary;
+        var targetsEnumType = GetAttributeTargetsType(coreLibrary);
+        var usageAttribute = coreLibrary.GetTypeByFullName($"System.{nameof(AttributeUsageAttribute)}") ?? throw new("Could not find AttributeUsageAttribute");
         var usageConstructor = usageAttribute.Methods.First(m => (m.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public && m.Name == ".ctor");
         var allowMultipleProperty = usageAttribute.Properties.First(p => p.Name == nameof(AttributeUsageAttribute.AllowMultiple));
         foreach (var injectedType in multiAssemblyInjectedType.InjectedTypes)
@@ -158,9 +158,9 @@ public static class AttributeInjectionUtils
         customAttributeHolder.CustomAttributes!.Add(newAttribute); //Nullability checked elsewhere
     }
 
-    private static Il2CppType GetAttributeTargetsType(AssemblyAnalysisContext mscorlibAssembly)
+    private static Il2CppType GetAttributeTargetsType(AssemblyAnalysisContext coreLibrary)
     {
-        var targetsEnum = mscorlibAssembly.GetTypeByFullName($"System.{nameof(AttributeTargets)}") ?? throw new("Could not find AttributeTargets");
+        var targetsEnum = coreLibrary.GetTypeByFullName($"System.{nameof(AttributeTargets)}") ?? throw new("Could not find AttributeTargets");
         if (targetsEnum.Definition == null)
         {
             throw new NullReferenceException("AttributeTargets had a null Definition");

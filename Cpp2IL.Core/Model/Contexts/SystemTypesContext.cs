@@ -36,7 +36,7 @@ public class SystemTypesContext
     {
         _appContext = appContext;
 
-        var systemAssembly = _appContext.GetAssemblyByName("mscorlib") ?? throw new("Could not find system assembly");
+        var systemAssembly = _appContext.CoreLibrary;
 
         SystemObjectType = systemAssembly.GetTypeByFullName("System.Object")!;
         SystemVoidType = systemAssembly.GetTypeByFullName("System.Void")!;
