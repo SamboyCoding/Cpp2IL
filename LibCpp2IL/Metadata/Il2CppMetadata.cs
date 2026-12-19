@@ -27,6 +27,7 @@ public class Il2CppMetadata : ClassReadingBinaryReader
     public Il2CppMethodDefinition[] methodDefs;
     private Il2CppParameterDefinition[] parameterDefs;
     internal Il2CppFieldDefinition[] fieldDefs;
+    public Il2CppFieldMarshaledSize[] FieldMarshaledSizes = []; // populated for v112 and v113
     private Il2CppFieldDefaultValue[] fieldDefaultValues;
     private Il2CppParameterDefaultValue[] parameterDefaultValues;
     internal Il2CppPropertyDefinition[] propertyDefs;
@@ -104,9 +105,9 @@ public class Il2CppMetadata : ClassReadingBinaryReader
         }
 
         var version = BitConverter.ToInt32(bytes, 4);
-        if (version is < 23 or > 112)
+        if (version is < 23 or > 113)
         {
-            throw new FormatException("Unsupported metadata version found! We support 23-112, got " + version);
+            throw new FormatException("Unsupported metadata version found! We support 23-113, got " + version);
         }
 
         LibLogger.VerboseNewline($"\tIL2CPP Metadata Declares its version as {version}");
@@ -249,7 +250,11 @@ public class Il2CppMetadata : ClassReadingBinaryReader
             typeIndexSize = bytesPerInterfaceOffset - sizeof(int); //Subtract the int for the offset, the rest is the type index
             
             //v39 additionally makes parameter definitions use dynamic widths
-            var parameterDefinitionIndexWidth = metadataVersion >= 39 ? GetIndexWidth(metadataHeader.parameters.Count) : sizeof(int);
+            // v113 reserves a non-null one-past-end parameterStart.
+            var parameterCount = metadataHeader.parameters.Count;
+            var parameterDefinitionIndexWidth = metadataVersion >= 39
+                ? GetIndexWidth(metadataVersion >= 113 ? checked(parameterCount + 1) : parameterCount)
+                : sizeof(int);
             
             //v104 extends dynamic widths to interface, event, property, and nested type indices
             var interfaceOffsetIndexWidth = metadataVersion >= 104 ? GetIndexWidth(metadataHeader.interfaceOffsets.Count) : sizeof(int);
@@ -573,6 +578,17 @@ public class Il2CppMetadata : ClassReadingBinaryReader
                 LibLogger.VerboseNewline($"OK ({(DateTime.Now - start).TotalMilliseconds} ms)");
             }
 
+            if (MetadataVersion >= 112)
+            {
+                var section = metadataHeader.fieldMarshaledSizes;
+                var stride = GetIndexWidth(metadataHeader.fields.Count) + typeIndexSize + (MetadataVersion >= 113 ? 8 : 4);
+                if (section.Count < 0 || section.Size != (long)section.Count * stride ||
+                    section.Count > 0 && (section.Offset < 0 || (long)section.Offset + section.Size > stream.Length))
+                    throw new FormatException("Invalid fieldMarshaledSizes section");
+                if (section.Count > 0)
+                    FieldMarshaledSizes = ReadMetadataClassArray<Il2CppFieldMarshaledSize>(section);
+            }
+
             //v112 stopped storing tokens and method signatures per member
             if (MetadataVersion >= 112)
             {
@@ -726,6 +742,7 @@ public class Il2CppMetadata : ClassReadingBinaryReader
         SetOwningContext(methodDefs, context);
         SetOwningContext(parameterDefs, context);
         SetOwningContext(fieldDefs, context);
+        SetOwningContext(FieldMarshaledSizes, context);
         SetOwningContext(fieldDefaultValues, context);
         SetOwningContext(parameterDefaultValues, context);
         SetOwningContext(propertyDefs, context);
