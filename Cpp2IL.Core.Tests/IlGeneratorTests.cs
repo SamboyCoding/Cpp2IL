@@ -131,6 +131,38 @@ public class IlGeneratorTests
         Assert.That(il[firstClt - 3].OpCode, Is.Not.EqualTo(CilOpCodes.Conv_R4), "float side must not get a redundant conv.r4");
     }
 
+    [Test]
+    public void NumericOpWithStringLiteral_EmitsDiagnosticInsteadOfLdstr()
+    {
+        var appContext = Cpp2IlApi.CurrentAppContext!;
+        var (caller, callerDef, _) = CreateCallerMethod(appContext, "OrWithString");
+
+        var res = new LocalVariable("r", new Register(null, "r"), appContext.SystemTypes.SystemInt32Type);
+        var eq = new LocalVariable("eq", new Register(null, "eq"), appContext.SystemTypes.SystemBooleanType);
+        var obj = new LocalVariable("o", new Register(null, "o"), appContext.SystemTypes.SystemObjectType);
+
+        var instructions = new List<Instruction>
+        {
+            new(0, OpCode.Or, res, Str("bogus"), Imm(0x16090000)),
+            new(1, OpCode.CheckEqual, eq, obj, Str("ok")),
+            new(2, OpCode.Return),
+        };
+
+        caller.ControlFlowGraph = new ISILControlFlowGraph(instructions);
+        caller.Locals = [res, eq, obj];
+        caller.ParameterLocals = [];
+        caller.AnalysisWarnings = [];
+
+        IlGenerator.GenerateIl(caller, callerDef);
+        var il = callerDef.CilMethodBody!.Instructions.ToList();
+
+        var orIdx = il.FindIndex(i => i.OpCode == CilOpCodes.Or);
+        Assert.That(orIdx, Is.GreaterThan(1));
+        Assert.That(il.Any(i => i.OpCode == CilOpCodes.Ldstr && Equals(i.Operand, "bogus")), Is.False);
+        Assert.That(il.Any(i => i.OpCode == CilOpCodes.Ldstr && i.Operand is string s && s.Contains("Invalid numeric operand")), Is.True);
+        Assert.That(il.Any(i => i.OpCode == CilOpCodes.Ldstr && Equals(i.Operand, "ok")), Is.True, "string equality comparison must still emit ldstr");
+    }
+
     private static (InjectedMethodAnalysisContext Caller, MethodDefinition MethodDef, ModuleDefinition Module) CreateCallerMethod(
         ApplicationAnalysisContext appContext, string name)
     {

@@ -67,19 +67,21 @@ public static class MetadataResolver
     private static void ResolveMetadataUsages(MethodAnalysisContext method)
     {
         var libContext = method.AppContext.LibCpp2IlContext;
+        var instructions = method.ControlFlowGraph!.Instructions;
+        var numericLocals = CollectNumericUseLocals(instructions);
 
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        foreach (var instruction in instructions)
         {
             if (instruction.OpCode != OpCode.Move)
                 continue;
 
-            if (instruction.Operands[0] is not LocalVariable)
+            if (instruction.Operands[0] is not LocalVariable destination)
                 continue;
 
             var address = instruction.Operands[1] switch
             {
                 MemoryOperand { Base: null, Index: null, Scale: 0 } memory => (ulong)memory.Addend,
-                Immediate immediate => immediate.UnsignedValue,
+                Immediate immediate when !numericLocals.Contains(destination) => immediate.UnsignedValue,
                 _ => 0ul,
             };
 
@@ -121,6 +123,44 @@ public static class MetadataResolver
                 && method.AppContext.ResolveContextForField(fieldUsage.AsField()) is { DeclaringType.DeclaringAssembly: { } fieldAssembly } fieldContext)
                 instruction.SetOperand(1, new RuntimeFieldInfoAnalysisContext(fieldContext, fieldAssembly));
         }
+    }
+
+    private static HashSet<LocalVariable> CollectNumericUseLocals(List<Instruction> instructions)
+    {
+        var numeric = new HashSet<LocalVariable>();
+        foreach (var instruction in instructions)
+        {
+            if (instruction.OpCode is not (OpCode.Add or OpCode.Subtract or OpCode.Multiply or OpCode.Divide
+                or OpCode.Modulo or OpCode.ShiftLeft or OpCode.ShiftRight or OpCode.And or OpCode.Or
+                or OpCode.Xor or OpCode.Negate))
+                continue;
+
+            foreach (var source in instruction.Sources)
+                if (source is LocalVariable local)
+                    numeric.Add(local);
+        }
+
+        if (numeric.Count == 0)
+            return numeric;
+
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var instruction in instructions)
+            {
+                if (instruction.OpCode is not (OpCode.Move or OpCode.Phi)
+                    || instruction.Destination is not LocalVariable dst
+                    || !numeric.Contains(dst))
+                    continue;
+
+                foreach (var source in instruction.Sources)
+                    if (source is LocalVariable src)
+                        changed |= numeric.Add(src);
+            }
+        }
+
+        return numeric;
     }
 
     /// <summary>

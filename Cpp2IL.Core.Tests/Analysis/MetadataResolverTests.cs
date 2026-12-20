@@ -5,6 +5,7 @@ using Cpp2IL.Core.Analysis;
 using Cpp2IL.Core.Graphs;
 using Cpp2IL.Core.ISIL;
 using Cpp2IL.Core.Model.Contexts;
+using LibCpp2IL;
 using LibCpp2IL.BinaryStructures;
 
 namespace Cpp2IL.Core.Tests.Analysis;
@@ -127,5 +128,42 @@ public class MetadataResolverTests
         var receiver2 = new LocalVariable("this", new Register(null, "rcx")) { Type = derivedValueArg };
         var load2 = new Instruction(0, OpCode.Move, dest, new MemoryOperand(receiver2, addend: 2 * ptrSize));
         Assert.That(MetadataResolver.ResolveFieldOffsets(CreateMethod(load2, new Instruction(1, OpCode.Return, dest))), Is.False);
+    }
+
+    [Test]
+    public void ResolveMetadataUsages_DoesNotResolveImmediateUsedInNumericOpAsStringLiteral()
+    {
+        var appContext = TestGameLoader.LoadSimple2019Game();
+        var literalUsageIdx = appContext.Metadata.metadataUsageDic![(uint)MetadataUsageType.StringLiteral].Keys.First();
+        var literalAddr = appContext.Binary.GetRawMetadataUsage(literalUsageIdx);
+        var literalVal = appContext.LibCpp2IlContext.GetLiteralByAddress(literalAddr)!;
+
+        var numericBase = new LocalVariable("num", new Register(null, "x0"));
+        var numericCopy = new LocalVariable("copy", new Register(null, "x1"));
+        var orDest = new LocalVariable("ored", new Register(null, "x2"));
+        var strDest = new LocalVariable("str", new Register(null, "x3"));
+
+        var movNum = new Instruction(0, OpCode.Move, numericBase, Imm(unchecked((long)literalAddr)));
+        var movCopy = new Instruction(1, OpCode.Move, numericCopy, numericBase);
+        var orInst = new Instruction(2, OpCode.Or, orDest, numericCopy, Imm(0x16090000));
+        var movMem = new Instruction(3, OpCode.Move, strDest, new MemoryOperand(addend: unchecked((long)literalAddr)));
+        var ret = new Instruction(4, OpCode.Return, strDest);
+
+        var method = new InjectedMethodAnalysisContext(
+            appContext.SystemTypes.SystemObjectType,
+            "TestNumericLiteral",
+            appContext.SystemTypes.SystemStringType,
+            MethodAttributes.Public | MethodAttributes.Static,
+            [])
+        {
+            ControlFlowGraph = new ISILControlFlowGraph([movNum, movCopy, orInst, movMem, ret]),
+            Locals = [numericBase, numericCopy, orDest, strDest],
+            ParameterLocals = [],
+        };
+
+        MetadataResolver.ResolveAll(method);
+
+        Assert.That(movNum.Operands[1], Is.TypeOf<Immediate>(), "immediate flowing into bitwise or must stay numeric");
+        Assert.That(movMem.Operands[1], Is.EqualTo(new StringLiteral(literalVal)), "memory load of literal slot must still resolve");
     }
 }

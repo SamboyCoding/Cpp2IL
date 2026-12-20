@@ -504,13 +504,35 @@ public static class IlGenerator
                     break;
 
                 var (conv1, conv2) = FloatOperandConversions(instruction);
+                var isNumericOp = instruction.OpCode is OpCode.Add or OpCode.Subtract or OpCode.Multiply
+                    or OpCode.Divide or OpCode.Modulo or OpCode.ShiftLeft or OpCode.ShiftRight
+                    or OpCode.And or OpCode.Or or OpCode.Xor;
 
-                LoadOperand(instruction.Operands[1], method, locals, writeLine);
-                if (conv1 is { } c1)
-                    instructions.Add(c1);
-                LoadOperand(instruction.Operands[2], method, locals, writeLine);
-                if (conv2 is { } c2)
-                    instructions.Add(c2);
+                if (isNumericOp && instruction.Operands[1] is StringLiteral)
+                {
+                    instructions.Add(CilOpCodes.Ldstr, Diagnostic($"Invalid numeric operand: {instruction.Operands[1]}"));
+                    instructions.Add(CilOpCodes.Call, writeLine);
+                    instructions.Add(CilOpCodes.Ldc_I4_0);
+                }
+                else
+                {
+                    LoadOperand(instruction.Operands[1], method, locals, writeLine);
+                    if (conv1 is { } c1)
+                        instructions.Add(c1);
+                }
+
+                if (isNumericOp && instruction.Operands[2] is StringLiteral)
+                {
+                    instructions.Add(CilOpCodes.Ldstr, Diagnostic($"Invalid numeric operand: {instruction.Operands[2]}"));
+                    instructions.Add(CilOpCodes.Call, writeLine);
+                    instructions.Add(CilOpCodes.Ldc_I4_0);
+                }
+                else
+                {
+                    LoadOperand(instruction.Operands[2], method, locals, writeLine);
+                    if (conv2 is { } c2)
+                        instructions.Add(c2);
+                }
 
                 switch (instruction.OpCode)
                 {
