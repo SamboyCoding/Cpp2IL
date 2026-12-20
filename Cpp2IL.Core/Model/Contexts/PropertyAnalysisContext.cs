@@ -40,8 +40,11 @@ public class PropertyAnalysisContext : HasCustomAttributesAndName, IPropertyInfo
         set => OverrideAttributes = value;
     }
 
-    public virtual TypeAnalysisContext DefaultPropertyType => AppContext.ResolveIl2CppType(Definition?.RawPropertyType)
-        ?? throw new($"Subclasses must override {nameof(DefaultPropertyType)}.");
+    public virtual TypeAnalysisContext DefaultPropertyType => Definition == null
+        ? throw new($"Subclasses must override {nameof(DefaultPropertyType)}.")
+        : Definition.RawPropertyType is { } rawType
+            ? AppContext.ResolveIl2CppType(rawType) ?? throw new($"Could not resolve property type {rawType}.")
+            : AppContext.SystemTypes.SystemObjectType;
 
     public TypeAnalysisContext? OverridePropertyType { get; set; }
 
@@ -110,9 +113,11 @@ public class PropertyAnalysisContext : HasCustomAttributesAndName, IPropertyInfo
     #region StableNameDotNet implementation
 
     public ITypeInfoProvider PropertyTypeInfoProvider
-        => Definition!.RawPropertyType!.ThisOrElementIsGenericParam()
-            ? new GenericParameterTypeInfoProviderWrapper(Definition.RawPropertyType!.GetGenericParamName())
-            : TypeAnalysisContext.GetSndnProviderForType(AppContext, Definition.RawPropertyType!);
+        => Definition?.RawPropertyType is not { } rawType
+            ? PropertyType
+            : rawType.ThisOrElementIsGenericParam()
+                ? new GenericParameterTypeInfoProviderWrapper(rawType.GetGenericParamName())
+                : TypeAnalysisContext.GetSndnProviderForType(AppContext, rawType);
 
     public string PropertyName => Name;
 

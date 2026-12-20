@@ -328,6 +328,9 @@ public class DiffableCsOutputFormat : Cpp2IlOutputFormat
 
     private static void WriteProperty(IndentedTextWriter writer, PropertyAnalysisContext prop)
     {
+        if (prop.Getter == null && prop.Setter == null)
+            return;
+
         //Custom attributes for property. Includes a trailing newline
         WriteCustomAttributes(writer, prop);
 

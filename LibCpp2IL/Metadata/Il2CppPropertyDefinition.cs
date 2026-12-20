@@ -37,11 +37,16 @@ public class Il2CppPropertyDefinition : ReadableClass, IIl2CppTokenProvider
 
     public Il2CppMethodDefinition? Setter => set.IsNull || DeclaringType == null ? null : OwningContext.Metadata.GetMethodDefinitionFromIndex(DeclaringType.FirstMethodIdx + set);
 
-    public Il2CppTypeReflectionData? PropertyType => Getter == null ? Setter!.Parameters![0].Type : Getter!.ReturnType;
+    public Il2CppTypeReflectionData? PropertyType => Getter != null
+        ? Getter.ReturnType
+        : Setter?.Parameters is { Length: > 0 } parameters ? parameters[0].Type : null;
 
-    public Il2CppType? RawPropertyType => Getter == null ? Setter!.Parameters![0].RawType : Getter!.RawReturnType;
+    //nb this can be null if both the getter and setter are stripped
+    public Il2CppType? RawPropertyType => Getter != null
+        ? Getter.RawReturnType
+        : Setter?.Parameters is { Length: > 0 } parameters ? parameters[0].RawType : null;
 
-    public bool IsStatic => Getter == null ? Setter!.IsStatic : Getter!.IsStatic;
+    public bool IsStatic => Getter?.IsStatic ?? Setter?.IsStatic ?? false;
     public uint Token => token;
 
     public override void Read(ClassReadingBinaryReader reader)
