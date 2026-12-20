@@ -257,22 +257,22 @@ public class Il2CppMethodDefinition : ReadableClass
         const uint paramDefTokenType = 0x08000000;
         var hasReturnParameterDef = (iflags & HasReturnParameterDefFlag) != 0;
         iflags = (ushort)(iflags & ~HasReturnParameterDefFlag);
-        returnParameterToken = hasReturnParameterDef ? paramDefTokenType | (uint)parameterStart.Value : paramDefTokenType;
+        returnParameterToken = hasReturnParameterDef && parameterStart.IsNonNull
+            ? paramDefTokenType | (uint)parameterStart.Value
+            : paramDefTokenType;
 
         var parameters = new Il2CppParameterDefinition[parameterTypes.Length];
         for (var i = 0; i < parameterTypes.Length; i++)
         {
-            //Parameter tokens are rebuilt from the global parameter index, as the runtime does
-            var parameterToken = paramDefTokenType | (uint)(parameterStart.Value + i + 1);
             if (parameterStart.IsNull)
             {
-                parameters[i] = Il2CppParameterDefinition.CreateUnnamed(MetadataVersion, parameterTypes[i], parameterToken);
+                parameters[i] = Il2CppParameterDefinition.CreateUnnamed(MetadataVersion, parameterTypes[i], paramDefTokenType);
                 continue;
             }
 
             var definition = parameterDefs[parameterStart.Value + i];
             definition.typeIndex = parameterTypes[i];
-            definition.token = parameterToken;
+            definition.token = paramDefTokenType | (uint)(parameterStart.Value + i + 1);
             parameters[i] = definition;
         }
 
