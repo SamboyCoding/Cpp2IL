@@ -321,6 +321,8 @@ public class BinarySearcher(Il2CppBinary binary, Il2CppMetadata metadata, int me
 
     public ulong FindMetadataRegistrationPost24_5()
     {
+        const int methodSpecsCountWordIndex = 8; // moved to metadata in v108
+        var hasBinaryMethodSpecs = metadata.MetadataVersion < 108;
         var ptrSize = binary.is32Bit ? 4ul : 8ul;
         var sizeOfMr = (uint)Il2CppMetadataRegistration.GetStructSize(binary.is32Bit, metadata.MetadataVersion);
 
@@ -348,6 +350,9 @@ public class BinarySearcher(Il2CppBinary binary, Il2CppMetadata metadata, int me
                 {
                     if (i % 2 == 0)
                     {
+                        if (hasBinaryMethodSpecs && i == methodSpecsCountWordIndex)
+                            continue; // validated against reader bounds below
+
                         //Count
                         ok = mrWords[i] < 0xC_0000;
 
@@ -380,6 +385,11 @@ public class BinarySearcher(Il2CppBinary binary, Il2CppMetadata metadata, int me
                 if (ok)
                 {
                     var metaReg = binary.ReadReadableAtVirtualAddress<Il2CppMetadataRegistration>(va);
+                    if (hasBinaryMethodSpecs && !IsMethodSpecsTableInBounds(metaReg))
+                    {
+                        LibLogger.VerboseNewline($"\t\t\tRejecting metadata registration 0x{va:X} because methodSpecsCount 0x{metaReg.methodSpecsCount:X} at 0x{metaReg.methodSpecs:X} exceeds binary bounds.");
+                        continue;
+                    }
                     if (metadata.MetadataVersion >= 27f && (metaReg.metadataUsagesCount != 0 || metaReg.metadataUsages != 0))
                     {
                         //Too many metadata usages - should be 0 on v27
@@ -417,5 +427,21 @@ public class BinarySearcher(Il2CppBinary binary, Il2CppMetadata metadata, int me
         }
 
         return 0;
+    }
+
+    private bool IsMethodSpecsTableInBounds(Il2CppMetadataRegistration metaReg)
+    {
+        const int methodSpecSize = 3 * sizeof(int);
+        var count = metaReg.methodSpecsCount;
+        if (count is < 0 or > int.MaxValue)
+            return false;
+
+        if (!binary.TryMapVirtualAddressToRaw(metaReg.methodSpecs, out var rawOffset))
+            return false;
+
+        if (rawOffset < 0 || rawOffset > binary.Reader.Length)
+            return false;
+
+        return count <= (binary.Reader.Length - rawOffset) / methodSpecSize;
     }
 }
