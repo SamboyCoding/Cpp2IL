@@ -503,16 +503,14 @@ public static class IlGenerator
                     && TryEmitExactTypeComparison(instruction, method, locals, writeLine))
                     break;
 
-                // Float arithmetic on a promoted integer operand needs an explicit conversion, so both
-                // operands are coerced to the (float) result type. A no-op when they already match.
-                var floatConversion = FloatArithmeticConversion(instruction);
+                var (conv1, conv2) = FloatOperandConversions(instruction);
 
                 LoadOperand(instruction.Operands[1], method, locals, writeLine);
-                if (floatConversion is { } conv1)
-                    instructions.Add(conv1);
+                if (conv1 is { } c1)
+                    instructions.Add(c1);
                 LoadOperand(instruction.Operands[2], method, locals, writeLine);
-                if (floatConversion is { } conv2)
-                    instructions.Add(conv2);
+                if (conv2 is { } c2)
+                    instructions.Add(c2);
 
                 switch (instruction.OpCode)
                 {
@@ -610,6 +608,64 @@ public static class IlGenerator
         }
 
         return null;
+    }
+
+    private static (CilOpCode? Left, CilOpCode? Right) FloatOperandConversions(Instruction instruction)
+    {
+        if (instruction.Operands.Count < 3)
+            return (null, null);
+
+        if (FloatArithmeticConversion(instruction) is { } arithmeticConversion)
+            return (arithmeticConversion, arithmeticConversion);
+
+        if (instruction.OpCode is not (OpCode.CheckEqual or OpCode.CheckNotEqual or OpCode.CheckGreater
+            or OpCode.CheckGreaterOrEqual or OpCode.CheckLess or OpCode.CheckLessOrEqual))
+            return (null, null);
+
+        var left = instruction.Operands[1];
+        var right = instruction.Operands[2];
+        var leftFloat = FloatConversionOf(left);
+        var rightFloat = FloatConversionOf(right);
+
+        if ((leftFloat == null) == (rightFloat == null))
+            return (null, null);
+
+        return leftFloat != null
+            ? (null, IntToFloatConversion(right, leftFloat.Value))
+            : (IntToFloatConversion(left, rightFloat!.Value), null);
+    }
+
+    private static TypeAnalysisContext? OperandType(IOperand operand) => operand switch
+    {
+        LocalVariable local => local.Type,
+        FieldReference field => field.Field.FieldType,
+        ArrayAccess { Array.Type: SzArrayTypeAnalysisContext array } => array.ElementType,
+        _ => null,
+    };
+
+    private static CilOpCode? FloatConversionOf(IOperand operand) => operand switch
+    {
+        FloatLiteral => CilOpCodes.Conv_R4,
+        DoubleLiteral => CilOpCodes.Conv_R8,
+        _ => OperandType(operand)?.FullName switch
+        {
+            "System.Single" => CilOpCodes.Conv_R4,
+            "System.Double" => CilOpCodes.Conv_R8,
+            _ => null,
+        }
+    };
+
+    private static CilOpCode? IntToFloatConversion(IOperand operand, CilOpCode floatConversion)
+    {
+        if (operand is Immediate or ArrayLength)
+            return floatConversion;
+
+        return OperandType(operand)?.FullName switch
+        {
+            "System.SByte" or "System.Int16" or "System.Int32" or "System.Int64" or "System.IntPtr" => floatConversion,
+            "System.Byte" or "System.UInt16" or "System.UInt32" or "System.UInt64" or "System.UIntPtr" or "System.Char" => CilOpCodes.Conv_R_Un,
+            _ => null,
+        };
     }
 
     private static CilOpCode? FloatArithmeticConversion(Instruction instruction)
