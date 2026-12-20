@@ -150,9 +150,13 @@ public static class MetadataResolver
                 if (memory.Base is not LocalVariable local || local?.Type == null)
                     continue;
 
+                var baseType = local.Type is ByRefTypeAnalysisContext { ElementType: { IsValueType: true } referent }
+                    ? referent
+                    : local.Type;
+
                 // check if static field access
-                var staticOwner = (local.Type as StaticFieldStorageTypeAnalysisContext)?.OwnerType;
-                var owner = staticOwner ?? local.Type;
+                var staticOwner = (baseType as StaticFieldStorageTypeAnalysisContext)?.OwnerType;
+                var owner = staticOwner ?? baseType;
                 var genericOwner = owner as GenericInstanceTypeAnalysisContext;
 
                 FieldAnalysisContext? field;
