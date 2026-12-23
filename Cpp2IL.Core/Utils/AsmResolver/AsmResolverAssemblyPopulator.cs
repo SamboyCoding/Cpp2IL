@@ -528,7 +528,7 @@ public static class AsmResolverAssemblyPopulator
 
             foreach (var overrideContext in methodContext.Overrides)
             {
-                if (overrideContext.Name == methodContext.Name && !isPrivate)
+                if (overrideContext.Name == methodContext.Name && !isPrivate && !methodContext.IsStatic)
                     continue;
 
                 var interfaceMethod = (IMethodDefOrRef)overrideContext.ToMethodDescriptor();
