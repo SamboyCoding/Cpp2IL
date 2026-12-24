@@ -344,4 +344,99 @@ public class AnalysisBugFixTests
         Assert.That(method.Locals, Does.Contain(idx));
         Assert.That(method.Locals, Does.Not.Contain(unused));
     }
+
+    [Test]
+    public void FlagConditionRecovery_RejectsFakeOverflowAndHandlesDoubleNegation()
+    {
+        var a = new LocalVariable("a", new Register(1, "a"));
+        var b = new LocalVariable("b", new Register(2, "b"));
+        var t = new LocalVariable("t", new Register(3, "t"));
+        var sf = new LocalVariable("sf", new Register(4, "sf"));
+        var otherBool = new LocalVariable("other", new Register(5, "other"));
+        var fakeEq = new LocalVariable("fakeEq", new Register(6, "fakeEq"));
+
+        var instrs1 = new List<Instruction>
+        {
+            new(0, OpCode.Subtract, t, a, b),
+            new(1, OpCode.CheckLess, sf, t, Imm(0)),
+            new(2, OpCode.CheckEqual, fakeEq, sf, otherBool), // otherBool is NOT an overflow flag
+            new(3, OpCode.ConditionalJump, Imm(5), fakeEq),
+            new(4, OpCode.Return),
+            new(5, OpCode.Return),
+        };
+        ResolveJumps(instrs1);
+        var cfg1 = new ISILControlFlowGraph(instrs1);
+        FlagConditionRecovery.Run(cfg1);
+        Assert.That(instrs1[2].OpCode, Is.EqualTo(OpCode.CheckEqual));
+
+        // ARM64 EmitConditionalAssign double negation: Not(Not(ZF)) -> CheckEqual(a, b)
+        var zf = new LocalVariable("zf", new Register(7, "zf"));
+        var ne = new LocalVariable("ne", new Register(8, "ne"));
+        var inv = new LocalVariable("inv", new Register(9, "inv"));
+        var instrs2 = new List<Instruction>
+        {
+            new(0, OpCode.Subtract, t, a, b),
+            new(1, OpCode.CheckEqual, zf, t, Imm(0)),
+            new(2, OpCode.Not, ne, zf),
+            new(3, OpCode.Not, inv, ne),
+            new(4, OpCode.ConditionalJump, Imm(6), inv),
+            new(5, OpCode.Return),
+            new(6, OpCode.Return),
+        };
+        ResolveJumps(instrs2);
+        var cfg2 = new ISILControlFlowGraph(instrs2);
+        FlagConditionRecovery.Run(cfg2);
+        Assert.That(instrs2[3].OpCode, Is.EqualTo(OpCode.CheckEqual));
+        Assert.That(instrs2[3].Operands[1], Is.SameAs(a));
+        Assert.That(instrs2[3].Operands[2], Is.SameAs(b));
+    }
+
+    [Test]
+    public void InjectedCheckRemover_HandlesFallthroughNullCheckThrow()
+    {
+        var appContext = TestGameLoader.LoadSimple2019Game();
+        var nreType = appContext.ResolveContextForType(appContext.LibCpp2IlContext.ReflectionCache.GetType("NullReferenceException", "System")!)!;
+        var obj = new LocalVariable("obj", new Register(1, "rcx"));
+        var cond = new LocalVariable("cond", new Register(2, "zf"));
+
+        // if (obj != null) goto ok; throw NRE; ok: return;
+        var instrs = new List<Instruction>
+        {
+            new(0, OpCode.CheckNotEqual, cond, Imm(0), obj),
+            new(1, OpCode.ConditionalJump, Imm(3), cond),
+            new(2, OpCode.Throw, nreType),
+            new(3, OpCode.Return),
+        };
+        ResolveJumps(instrs);
+        var cfg = new ISILControlFlowGraph(instrs);
+
+        InjectedCheckRemover.Run(cfg);
+
+        Assert.That(cfg.Instructions.Any(i => i.OpCode == OpCode.Throw), Is.False);
+        Assert.That(cfg.Instructions.Any(i => i.OpCode == OpCode.ConditionalJump), Is.False);
+    }
+
+    [Test]
+    public void BooleanFlagSimplifier_HandlesSwappedZeroOperand()
+    {
+        var appContext = TestGameLoader.LoadSimple2019Game();
+        var boolType = appContext.SystemTypes.SystemBooleanType;
+        var flag = new LocalVariable("flag", new Register(1, "rax"), boolType);
+        var res = new LocalVariable("res", new Register(2, "rcx"), boolType);
+
+        var cmp = new Instruction(0, OpCode.CheckEqual, res, Imm(0), flag);
+        var cfg = new ISILControlFlowGraph([cmp, new(1, OpCode.Return, res)]);
+        var method = new InjectedMethodAnalysisContext(
+            appContext.SystemTypes.SystemObjectType, "TestBool", boolType, MethodAttributes.Public | MethodAttributes.Static, [])
+        {
+            ControlFlowGraph = cfg,
+            Locals = [flag, res],
+            ParameterLocals = [],
+        };
+
+        BooleanFlagSimplifier.Run(method);
+
+        Assert.That(cmp.OpCode, Is.EqualTo(OpCode.Not));
+        Assert.That(cmp.Operands[1], Is.SameAs(flag));
+    }
 }

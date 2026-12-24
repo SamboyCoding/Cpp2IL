@@ -11,34 +11,54 @@ public static class DelegateInvokeRecovery
 {
     public static void Run(MethodAnalysisContext method)
     {
-        var instructions = method.ControlFlowGraph!.Blocks.SelectMany(block => block.Instructions).ToList();
+        var cfg = method.ControlFlowGraph!;
+        var invokeImplOffset = Il2CppRuntimeOffsets.DelegateInvokeImpl(method.AppContext);
 
-        // Il2CppObject is two pointers (klass, monitor), then method_ptr, then invoke_impl.
-        var invokeImplOffset = (method.AppContext.Binary.is32Bit ? 4 : 8) * 3;
+        var definitions = new Dictionary<LocalVariable, Instruction>();
+        foreach (var block in cfg.Blocks)
+            foreach (var instruction in block.Instructions)
+                if (instruction.Destination is LocalVariable dst)
+                    definitions[dst] = instruction;
 
-        foreach (var instruction in instructions)
+        foreach (var block in cfg.Blocks)
         {
-            if (instruction.OpCode != OpCode.IndirectCall)
-                continue;
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction.OpCode != OpCode.IndirectCall)
+                    continue;
 
-            if (GetInvokeImplLoad(instruction, instructions) is not { } memory)
-                continue;
+                if (GetInvokeImplLoad(instruction, definitions) is not { } memory)
+                    continue;
 
-            if (memory.Addend != invokeImplOffset || memory.Index != null || memory.Scale != 0)
-                continue;
+                if (memory.Addend != invokeImplOffset || memory.Index != null || memory.Scale != 0)
+                    continue;
 
-            if (memory.Base is not LocalVariable delegateLocal || delegateLocal.Type is not { IsDelegate: true } delegateType)
-                continue;
+                if (memory.Base is not LocalVariable { Type: { } delegateType } delegateLocal || !IsDelegateType(delegateType))
+                    continue;
 
-            if (delegateType.Methods.FirstOrDefault(m => m.Name == "Invoke") is not { } invoke)
-                continue;
+                if (ResolveInvokeMethod(delegateType) is not { } invoke)
+                    continue;
 
-            RewriteAsInvoke(instruction, delegateLocal, invoke);
+                RewriteAsInvoke(instruction, delegateLocal, invoke);
+            }
         }
     }
 
-    // The address being called, whether it is still a separate load or has been inlined
-    private static MemoryOperand? GetInvokeImplLoad(Instruction call, List<Instruction> instructions)
+    private static bool IsDelegateType(TypeAnalysisContext type) =>
+        type is GenericInstanceTypeAnalysisContext genericInstance ? genericInstance.GenericType.IsDelegate : type.IsDelegate;
+
+    private static MethodAnalysisContext? ResolveInvokeMethod(TypeAnalysisContext delegateType)
+    {
+        if (delegateType is GenericInstanceTypeAnalysisContext genericInstance)
+        {
+            var baseInvoke = genericInstance.GenericType.Methods.FirstOrDefault(m => m.Name == "Invoke");
+            return baseInvoke == null ? null : new ConcreteGenericMethodAnalysisContext(baseInvoke, genericInstance.GenericArguments, []);
+        }
+
+        return delegateType.Methods.FirstOrDefault(m => m.Name == "Invoke");
+    }
+
+    private static MemoryOperand? GetInvokeImplLoad(Instruction call, Dictionary<LocalVariable, Instruction> definitions)
     {
         if (call.Operands.Count == 0)
             return null;
@@ -49,9 +69,22 @@ public static class DelegateInvokeRecovery
         if (call.Operands[0] is not LocalVariable target)
             return null;
 
-        var definition = instructions.FirstOrDefault(i => ReferenceEquals(i.Destination, target));
+        var visited = new HashSet<LocalVariable>();
+        while (visited.Add(target) && definitions.TryGetValue(target, out var definition))
+        {
+            if (definition is { OpCode: OpCode.Move, Operands: [_, MemoryOperand loaded] })
+                return loaded;
 
-        return definition is { OpCode: OpCode.Move, Operands: [_, MemoryOperand loaded] } ? loaded : null;
+            if (definition is { OpCode: OpCode.Move, Operands: [_, LocalVariable source] })
+            {
+                target = source;
+                continue;
+            }
+
+            break;
+        }
+
+        return null;
     }
 
     private static void RewriteAsInvoke(Instruction call, LocalVariable delegateLocal, MethodAnalysisContext invoke)

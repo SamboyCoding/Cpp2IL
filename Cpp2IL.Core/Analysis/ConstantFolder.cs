@@ -29,8 +29,9 @@ public static class ConstantFolder
             return ToConstant(instruction, -m.Value);
 
         // metadata handles are by definition never null
-        if (instruction is { OpCode: OpCode.CheckEqual or OpCode.CheckNotEqual, Operands: [_, TypeAnalysisContext, var against] }
-            && Constant(against) == 0)
+        if (instruction is { OpCode: OpCode.CheckEqual or OpCode.CheckNotEqual }
+            && ((instruction.Operands[1] is TypeAnalysisContext && Constant(instruction.Operands[2]) == 0)
+                || (instruction.Operands[2] is TypeAnalysisContext && Constant(instruction.Operands[1]) == 0)))
             return ToConstant(instruction, instruction.OpCode == OpCode.CheckEqual ? 0 : 1);
 
         // Binary constant folds.
@@ -40,11 +41,34 @@ public static class ConstantFolder
             {
                 case OpCode.CheckEqual: return ToConstant(instruction, a == b ? 1 : 0);
                 case OpCode.CheckNotEqual: return ToConstant(instruction, a != b ? 1 : 0);
+                case OpCode.CheckLess: return ToConstant(instruction, a < b ? 1 : 0);
+                case OpCode.CheckGreater: return ToConstant(instruction, a > b ? 1 : 0);
+                case OpCode.CheckLessOrEqual: return ToConstant(instruction, a <= b ? 1 : 0);
+                case OpCode.CheckGreaterOrEqual: return ToConstant(instruction, a >= b ? 1 : 0);
+                case OpCode.Add: return ToConstant(instruction, unchecked(a + b));
+                case OpCode.Subtract: return ToConstant(instruction, unchecked(a - b));
+                case OpCode.Multiply: return ToConstant(instruction, unchecked(a * b));
+                case OpCode.Divide when b != 0 && !(a == long.MinValue && b == -1): return ToConstant(instruction, a / b);
+                case OpCode.Modulo when b != 0 && !(a == long.MinValue && b == -1): return ToConstant(instruction, a % b);
                 case OpCode.And: return ToConstant(instruction, a & b);
                 case OpCode.Or: return ToConstant(instruction, a | b);
                 case OpCode.Xor: return ToConstant(instruction, a ^ b);
                 case OpCode.ShiftLeft: return ToConstant(instruction, a << (int)(b & 0x3F));
                 case OpCode.ShiftRight: return ToConstant(instruction, a >> (int)(b & 0x3F));
+            }
+        }
+
+        // Same-local algebraic identities.
+        if (instruction.Operands is [_, LocalVariable leftLocal, LocalVariable rightLocal] && ReferenceEquals(leftLocal, rightLocal))
+        {
+            switch (instruction.OpCode)
+            {
+                case OpCode.Xor:
+                case OpCode.Subtract:
+                    return ToConstant(instruction, 0);
+                case OpCode.And:
+                case OpCode.Or:
+                    return ToMove(instruction, leftLocal);
             }
         }
 
@@ -54,18 +78,18 @@ public static class ConstantFolder
             case OpCode.And:
                 if (Constant(instruction.Operands[1]) == 0 || Constant(instruction.Operands[2]) == 0)
                     return ToConstant(instruction, 0);
-                // x & 1 == x only when x is a 0/1 boolean
                 return BooleanIdentity(instruction, 1) is { } andBool && ToMove(instruction, andBool);
             case OpCode.Or:
             case OpCode.Xor:
             case OpCode.Add:
                 return Identity(instruction, 0);
             case OpCode.Multiply:
+                if (Constant(instruction.Operands[1]) == 0 || Constant(instruction.Operands[2]) == 0)
+                    return ToConstant(instruction, 0);
                 return Identity(instruction, 1);
             case OpCode.Subtract:
             case OpCode.ShiftLeft:
             case OpCode.ShiftRight:
-                // right identity only: x - 0 / x << 0 / x >> 0 == x, but 0 - x etc. are not
                 return Constant(instruction.Operands[2]) == 0 && ToMove(instruction, instruction.Operands[1]);
         }
 

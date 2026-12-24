@@ -223,7 +223,9 @@ public static class MetadataResolver
                         if (staticOwner == null && candidateOwner is GenericInstanceTypeAnalysisContext)
                         {
                             field = GenericInstanceFieldLayout.FindFieldAtOffset(candidateOwner, memory.Addend);
-                            break;
+                            if (field != null)
+                                break;
+                            continue;
                         }
 
                         field = candidateOwner.Fields.FirstOrDefault(f => f.IsStatic == (staticOwner != null)
@@ -376,7 +378,7 @@ public static class MetadataResolver
             // Handle methods with shared bodies
             var match = default(MethodAnalysisContext);
 
-            for (var type = receiverType; type != null && match == null; type = type.BaseType)
+            for (var type = receiverType; type != null && match == null; type = BaseTypeOf(type))
             {
                 var matches = candidates.Where(c => !c.IsStatic && IsSameType(c.DeclaringType, type)).ToList();
 
@@ -606,17 +608,10 @@ public static class MetadataResolver
         return changed;
     }
 
-    // Offset of Il2CppClass::vtable, VirtualInvokeData entries of {methodPtr, MethodInfo*}.
-    // TODO this is almost certainly not correct on every version
-    private const long VTableOffset64 = 0x138;
-    private const long VTableOffset32 = 0xC0;
-    
-    // Resolves virtual dispatch through <c>[klass + vtableOffset + slot * sizeof(VirtualInvokeData)]</c>
-    // as long as the klass local's represented type is known.
     public static bool ResolveVirtualCalls(MethodAnalysisContext method)
     {
         var pointerSize = method.AppContext.Binary.PointerSizeBytes;
-        var vtableOffset = pointerSize == 8 ? VTableOffset64 : VTableOffset32;
+        var vtableOffset = Il2CppRuntimeOffsets.ClassVTable(method.AppContext);
         var invokeDataSize = 2L * pointerSize;
         var changed = false;
 
@@ -686,14 +681,26 @@ public static class MetadataResolver
             return implementation;
 
         // an abstract method has no implementation, try to resolve it
-        for (var declarer = type; declarer != null; declarer = declarer.BaseType)
+        for (var declarer = type; declarer != null; declarer = BaseTypeOf(declarer))
         {
+            if (declarer is GenericInstanceTypeAnalysisContext genericDeclarer)
+            {
+                if (genericDeclarer.GenericType.Methods.FirstOrDefault(m => m.Definition?.slot == slot) is { } genericDecl)
+                    return new ConcreteGenericMethodAnalysisContext(genericDecl, genericDeclarer.GenericArguments, []);
+                continue;
+            }
+
             if (declarer.Methods.FirstOrDefault(m => m.Definition?.slot == slot) is { } declaration)
                 return declaration;
         }
 
         return null;
     }
+
+    private static TypeAnalysisContext? BaseTypeOf(TypeAnalysisContext type) =>
+        type is GenericInstanceTypeAnalysisContext generic
+            ? generic.BaseType ?? generic.GenericType.BaseType
+            : type.BaseType;
 
     private static MethodAnalysisContext BaseMethodOf(MethodAnalysisContext method) =>
         method is ConcreteGenericMethodAnalysisContext { BaseMethodContext: { } baseMethod } ? baseMethod : method;

@@ -18,17 +18,8 @@ public static class MetadataInitGuardRemover
     private const string ClassInitActual = "il2cpp_runtime_class_init_actual";
     private const string ClassInitCodegen = "il2cpp_codegen_runtime_class_init";
 
-    // Byte holding Il2CppClass's bitfield, of which bit 0 is initialized_and_no_error.
-    // TODO this is almost certainly not correct on every version... but which?
-    private const long InitialisedFlagOffset64 = 0x135;
-    private const long InitialisedFlagOffset32 = 0xBD;
-
-    // Offset of MethodInfo::rgctx_data
-    private const long MethodRgctxOffset64 = 0x38;
-    private const long MethodRgctxOffset32 = 0x1C;
-
     public static void Run(MethodAnalysisContext method)
-        => Run(method.ControlFlowGraph!, method.AppContext.Binary.is32Bit ? InitialisedFlagOffset32 : InitialisedFlagOffset64);
+        => Run(method.ControlFlowGraph!, Il2CppRuntimeOffsets.ClassInitializedFlag(method.AppContext));
 
     // Rewrite any metadata init calls we didn't remove into movs.
     public static void RewriteUnguardedInits(MethodAnalysisContext method)
@@ -47,7 +38,7 @@ public static class MetadataInitGuardRemover
     public static void RunRgctx(MethodAnalysisContext method)
     {
         var cfg = method.ControlFlowGraph!;
-        var rgctxOffset = method.AppContext.Binary.is32Bit ? MethodRgctxOffset32 : MethodRgctxOffset64;
+        var rgctxOffset = Il2CppRuntimeOffsets.MethodInfoRgctx(method.AppContext);
 
         var removedAny = false;
 
@@ -128,11 +119,7 @@ public static class MetadataInitGuardRemover
             || guard.Instructions.Count == 0 || guard.Instructions[^1].OpCode != OpCode.ConditionalJump)
             return false;
 
-        // see if we're checking Il2CppClass::initialized_and_no_error
-        // that means this is runtime_init boilerplate and we can drop the block
-        var initialisedFlagTest = guard.Instructions.Any(i => i.OpCode == OpCode.And
-            && i.Operands is [_, MemoryOperand { Index: null, Scale: 0, Base: LocalVariable } flag, { } mask]
-            && flag.Addend == initialisedFlagOffset && IsOne(mask));
+        var initialisedFlagTest = FeedsConditionFromInitializedFlag(guard, initialisedFlagOffset);
 
         // Either successor could be the init entry; the other is then the merge.
         var first = guard.Successors[0];
@@ -140,6 +127,53 @@ public static class MetadataInitGuardRemover
 
         return TryExcise(cfg, guard, first, second, initialisedFlagTest)
             || TryExcise(cfg, guard, second, first, initialisedFlagTest);
+    }
+
+    private static bool FeedsConditionFromInitializedFlag(Block guard, long initialisedFlagOffset)
+    {
+        if (guard.Instructions[^1].Operands is not [_, LocalVariable condition])
+            return false;
+
+        var defs = new Dictionary<LocalVariable, Instruction>();
+        foreach (var instruction in guard.Instructions)
+            if (instruction.Destination is LocalVariable dst)
+                defs[dst] = instruction;
+
+        var visited = new HashSet<LocalVariable>();
+        var current = condition;
+
+        while (visited.Add(current) && defs.TryGetValue(current, out var def))
+        {
+            if (def.OpCode == OpCode.And
+                && def.Operands is [_, MemoryOperand { Index: null, Scale: 0, Base: LocalVariable } flag, { } mask]
+                && flag.Addend == initialisedFlagOffset && IsOne(mask))
+                return true;
+
+            if (def.OpCode is OpCode.Move or OpCode.Not && def.Operands is [_, LocalVariable next])
+            {
+                current = next;
+                continue;
+            }
+
+            if (def.OpCode is OpCode.CheckEqual or OpCode.CheckNotEqual)
+            {
+                if (def.Operands[1] is LocalVariable l && IsZero(def.Operands[2]))
+                {
+                    current = l;
+                    continue;
+                }
+
+                if (def.Operands[2] is LocalVariable r && IsZero(def.Operands[1]))
+                {
+                    current = r;
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        return false;
     }
 
     private static bool IsOne(IOperand operand) => operand is Immediate { Value: 1 };

@@ -58,9 +58,11 @@ public class StackAnalyzer
 
         foreach (var instruction in graph.EntryBlock.Successors.SelectMany(b => b.Instructions))
         {
-            if (instruction is { OpCode: OpCode.Move, Operands: [Register destination, Register { Name: "rsp" or "esp" or "SP" }] }
-                && _instructionState.TryGetValue(instruction, out var atCopy))
-                aliases[destination.Name] = atCopy.Size;
+            if (!_instructionState.TryGetValue(instruction, out var atCopy))
+                continue;
+
+            if (TryGetFrameSetup(instruction, atCopy.Size, out var aliasName, out var frameOffset))
+                aliases[aliasName] = frameOffset;
         }
 
         if (aliases.Count == 0)
@@ -73,7 +75,7 @@ public class StackAnalyzer
 
             foreach (var instruction in block.Instructions)
             {
-                if (instruction is { OpCode: OpCode.Move, Operands: [Register, Register { Name: "rsp" or "esp" or "SP" }] })
+                if (_instructionState.TryGetValue(instruction, out var st) && TryGetFrameSetup(instruction, st.Size, out _, out _))
                     continue;
 
                 if (isEpilogueBlock && instruction is { OpCode: OpCode.Move, Operands: [Register, StackOffset] })
@@ -98,19 +100,57 @@ public class StackAnalyzer
 
                 for (var i = 0; i < instruction.Operands.Count; i++)
                 {
-                    if (instruction.Operands[i] is not MemoryOperand { Index: null, Scale: 0, Base: Register frameBase } memory)
+                    var op = instruction.Operands[i];
+                    var isAddressOf = op is AddressOf { Target: MemoryOperand };
+                    var maybeMem = op switch
+                    {
+                        MemoryOperand direct => direct,
+                        AddressOf { Target: MemoryOperand addressed } => addressed,
+                        _ => (MemoryOperand?)null
+                    };
+
+                    if (maybeMem is not { Index: null, Scale: 0, Base: Register frameBase } memory)
                         continue;
 
                     if (!activeAliases.TryGetValue(frameBase.Name, out var frameOffset))
                         continue;
 
-                    instruction.SetOperand(i, new StackOffset((int)(frameOffset + memory.Addend - state.Size)));
+                    var stackOffset = new StackOffset((int)(frameOffset + memory.Addend - state.Size));
+                    instruction.SetOperand(i, isAddressOf ? new AddressOf(stackOffset) : stackOffset);
                 }
 
                 if (instruction.Destination is Register written
-                    && instruction is not { OpCode: OpCode.Move, Operands: [Register, Register { Name: "rsp" or "esp" or "SP" }] })
+                    && !TryGetFrameSetup(instruction, state.Size, out _, out _))
                     activeAliases.Remove(written.Name);
             }
+        }
+    }
+
+    private static bool TryGetFrameSetup(Instruction instruction, int currentStackSize, out string aliasName, out int frameOffset)
+    {
+        aliasName = "";
+        frameOffset = 0;
+
+        switch (instruction)
+        {
+            case { OpCode: OpCode.Move, Operands: [Register destination, Register { Name: "rsp" or "esp" or "SP" }] }:
+                aliasName = destination.Name;
+                frameOffset = currentStackSize;
+                return true;
+            case { OpCode: OpCode.Move, Operands: [Register { Name: "rbp" or "ebp" or "X29" or "FP" } destination, AddressOf { Target: StackOffset slot }] }:
+                aliasName = destination.Name;
+                frameOffset = currentStackSize + slot.Offset;
+                return true;
+            case { OpCode: OpCode.Add, Operands: [Register { Name: "rbp" or "ebp" or "X29" or "FP" } destination, Register { Name: "rsp" or "esp" or "SP" }, Immediate delta] }:
+                aliasName = destination.Name;
+                frameOffset = currentStackSize + (int)delta.Value;
+                return true;
+            case { OpCode: OpCode.Subtract, Operands: [Register { Name: "rbp" or "ebp" or "X29" or "FP" } destination, Register { Name: "rsp" or "esp" or "SP" }, Immediate delta] }:
+                aliasName = destination.Name;
+                frameOffset = currentStackSize - (int)delta.Value;
+                return true;
+            default:
+                return false;
         }
     }
 

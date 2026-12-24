@@ -10,9 +10,6 @@ public static class LocalVariables
 {
     public static int MaxTypePropagationLoopCount = 5000;
 
-    private const long StaticFieldsOffset64 = 0xB8;
-    private const long StaticFieldsOffset32 = 0x5C;
-
     public static void CreateAll(MethodAnalysisContext method)
     {
         var cfg = method.ControlFlowGraph!;
@@ -385,7 +382,7 @@ public static class LocalVariables
 
     private static bool PropagateStaticFieldStorage(MethodAnalysisContext method)
     {
-        var staticFieldsOffset = method.AppContext.Binary.is32Bit ? StaticFieldsOffset32 : StaticFieldsOffset64;
+        var staticFieldsOffset = Il2CppRuntimeOffsets.ClassStaticFields(method.AppContext);
         var changed = false;
 
         foreach (var instruction in method.ControlFlowGraph!.Instructions)

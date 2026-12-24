@@ -26,35 +26,46 @@ public static class InjectedCheckRemover
             if (terminator.OpCode != OpCode.ConditionalJump)
                 continue;
 
-            if (terminator.Operands[0] is not Block target || GetInjectedThrowType(target) is not { } thrownType)
+            if (terminator.Operands[0] is not Block taken || terminator.Operands[1] is not LocalVariable condition
+                || !defOf.TryGetValue(condition, out var definition))
                 continue;
 
-            if (terminator.Operands[1] is not LocalVariable condition
-                || !defOf.TryGetValue(condition, out var definition)
-                || !IsInjectedCheck(definition, thrownType))
-                continue;
+            var fallthrough = block.Successors.FirstOrDefault(s => s != taken);
 
-            terminator.OpCode = OpCode.Nop;
-            terminator.SetOperands();
-
-            cfg.RemoveEdge(block, target);
-            block.CalculateBlockType();
-            removedAny = true;
+            if (GetInjectedThrowType(taken) is { } takenThrow && IsInjectedCheck(definition, takenThrow, inverted: false))
+            {
+                terminator.OpCode = OpCode.Nop;
+                terminator.SetOperands();
+                cfg.RemoveEdge(block, taken);
+                block.CalculateBlockType();
+                removedAny = true;
+            }
+            else if (fallthrough != null && GetInjectedThrowType(fallthrough) is { } fallthroughThrow
+                     && IsInjectedCheck(definition, fallthroughThrow, inverted: true))
+            {
+                terminator.OpCode = OpCode.Jump;
+                terminator.SetOperands(taken);
+                cfg.RemoveEdge(block, fallthrough);
+                block.CalculateBlockType();
+                removedAny = true;
+            }
         }
 
         if (!removedAny)
             return;
 
-        // delete any throw blocks
         cfg.RemoveUnreachableBlocks();
         DeadCodeEliminator.Run(cfg);
     }
 
-    private static bool IsInjectedCheck(Instruction definition, string thrownType) =>
+    private static bool IsInjectedCheck(Instruction definition, string thrownType, bool inverted) =>
         thrownType switch
         {
-            "System.NullReferenceException" => definition is { OpCode: OpCode.CheckEqual } && definition.Operands[2] is Immediate { Value: 0 },
-            "System.IndexOutOfRangeException" => definition.OpCode is >= OpCode.CheckEqual and <= OpCode.CheckLessOrEqual,
+            "System.NullReferenceException" =>
+                definition.OpCode == (inverted ? OpCode.CheckNotEqual : OpCode.CheckEqual)
+                && (definition.Operands[1] is Immediate { Value: 0 } || definition.Operands[2] is Immediate { Value: 0 }),
+            "System.IndexOutOfRangeException" =>
+                definition.OpCode is >= OpCode.CheckEqual and <= OpCode.CheckLessOrEqual,
             _ => false
         };
 

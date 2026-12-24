@@ -105,7 +105,24 @@ public static class EqualityBranchInverter
             _ => null
         };
 
-        if (inverseName == null || method.DeclaringType is not { } declaringType)
+        if (inverseName == null)
+            return null;
+
+        if (method is ConcreteGenericMethodAnalysisContext concrete
+            && concrete.BaseMethodContext.DeclaringType is { } genericDeclarer)
+        {
+            var baseInverse = genericDeclarer.Methods.FirstOrDefault(candidate => candidate.Name == inverseName
+                && candidate.IsStatic == concrete.BaseMethodContext.IsStatic
+                && ReferenceEquals(candidate.ReturnType, concrete.BaseMethodContext.ReturnType)
+                && candidate.Parameters.Count == concrete.BaseMethodContext.Parameters.Count
+                && SameParameterTypes(candidate, concrete.BaseMethodContext));
+
+            return baseInverse == null
+                ? null
+                : new ConcreteGenericMethodAnalysisContext(baseInverse, concrete.TypeGenericParameters, concrete.MethodGenericParameters);
+        }
+
+        if (method.DeclaringType is not { } declaringType)
             return null;
 
         return declaringType.Methods.FirstOrDefault(candidate => candidate.Name == inverseName

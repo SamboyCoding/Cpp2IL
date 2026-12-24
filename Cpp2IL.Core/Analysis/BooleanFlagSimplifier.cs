@@ -18,14 +18,17 @@ public static class BooleanFlagSimplifier
             if (instruction.OpCode is not (OpCode.CheckEqual or OpCode.CheckNotEqual) || instruction.Operands.Count < 3)
                 continue;
 
-            if (!IsZeroConstant(instruction.Operands[2]))
-                continue;
+            var boolLocal = IsZeroConstant(instruction.Operands[2]) && instruction.Operands[1] is LocalVariable { Type: { } t1 } l1 && t1 == booleanType
+                ? l1
+                : IsZeroConstant(instruction.Operands[1]) && instruction.Operands[2] is LocalVariable { Type: { } t2 } l2 && t2 == booleanType
+                    ? l2
+                    : null;
 
-            if (instruction.Operands[1] is not LocalVariable { Type: { } type } || type != booleanType)
+            if (boolLocal == null)
                 continue;
 
             instruction.OpCode = instruction.OpCode == OpCode.CheckNotEqual ? OpCode.Move : OpCode.Not;
-            instruction.SetOperands(instruction.Operands[0], instruction.Operands[1]);
+            instruction.SetOperands(instruction.Operands[0], boolLocal);
         }
     }
 

@@ -15,10 +15,25 @@ public static class FloatLiteralRecovery
     {
         foreach (var instruction in method.ControlFlowGraph!.Blocks.SelectMany(block => block.Instructions))
         {
-            if (instruction.OpCode == OpCode.Move && instruction.Operands is [FieldReference field, _])
-                TryConvert(instruction, 1, field.Field.FieldType);
+            if (instruction.OpCode == OpCode.Move)
+            {
+                switch (instruction.Operands[0])
+                {
+                    case FieldReference field:
+                        TryConvert(instruction, 1, field.Field.FieldType);
+                        break;
+                    case LocalVariable { Type: { } localType }:
+                        TryConvert(instruction, 1, localType);
+                        break;
+                    case ArrayAccess { Array.Type: SzArrayTypeAnalysisContext { ElementType: { } elemType } }:
+                        TryConvert(instruction, 1, elemType);
+                        break;
+                }
+            }
             else if (instruction.IsCall && instruction.Operands is [MethodAnalysisContext target, ..])
                 ConvertArguments(instruction, target);
+            else if (instruction.OpCode == OpCode.Return && instruction.Operands.Count == 1 && !method.IsVoid)
+                TryConvert(instruction, 0, method.ReturnType);
         }
     }
 
