@@ -158,8 +158,19 @@ public static class InternalCallGuardRemover
 
     private static bool RewriteInPlace(ISILControlFlowGraph cfg, Instruction resolve, RuntimeMethodInfoAnalysisContext pointer)
     {
+        var result = resolve.Operands[1];
         resolve.OpCode = OpCode.Move;
-        resolve.SetOperands(resolve.Operands[1], pointer);
+        resolve.SetOperands(result, pointer);
+
+        var cache = cfg.Instructions
+            .Where(i => i is { OpCode: OpCode.Move, Operands: [MemoryOperand { IsConstant: true }, _] } && ReferenceEquals(i.Operands[1], result))
+            .Select(i => ((MemoryOperand)i.Operands[0]).Addend)
+            .Distinct()
+            .ToList();
+
+        if (cache.Count == 1)
+            RewriteCacheReads(cfg, cache[0], pointer);
+
         return true;
     }
 

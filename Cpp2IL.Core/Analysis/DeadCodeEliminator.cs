@@ -54,6 +54,88 @@ public static class DeadCodeEliminator
         }
     }
 
+    public static void RunPostSsa(MethodAnalysisContext method) => RunPostSsa(method.ControlFlowGraph!);
+
+    // backward liveness DCE for post-SSA graphs where a local can have multiple definitions
+    public static void RunPostSsa(ISILControlFlowGraph cfg)
+    {
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            var liveOut = ComputeLiveOut(cfg);
+
+            foreach (var block in cfg.Blocks)
+            {
+                var live = new HashSet<LocalVariable>(liveOut[block]);
+
+                for (var i = block.Instructions.Count - 1; i >= 0; i--)
+                {
+                    var instruction = block.Instructions[i];
+                    var destination = instruction.Destination as LocalVariable;
+
+                    if (destination != null && IsRemovable(instruction.OpCode) && !live.Contains(destination))
+                    {
+                        instruction.OpCode = OpCode.Nop;
+                        instruction.SetOperands();
+                        changed = true;
+                        continue;
+                    }
+
+                    if (destination != null)
+                        live.Remove(destination);
+
+                    foreach (var used in instruction.EnumerateReadLocals(includeStaticFieldLocals: false))
+                        live.Add(used);
+                }
+            }
+        }
+    }
+
+    private static Dictionary<Block, HashSet<LocalVariable>> ComputeLiveOut(ISILControlFlowGraph cfg)
+    {
+        var liveIn = new Dictionary<Block, HashSet<LocalVariable>>(cfg.Blocks.Count);
+        var liveOut = new Dictionary<Block, HashSet<LocalVariable>>(cfg.Blocks.Count);
+
+        foreach (var block in cfg.Blocks)
+        {
+            liveIn[block] = [];
+            liveOut[block] = [];
+        }
+
+        var worklist = new Stack<Block>(cfg.Blocks);
+
+        while (worklist.Count > 0)
+        {
+            var block = worklist.Pop();
+            var outSet = new HashSet<LocalVariable>();
+            foreach (var succ in block.Successors)
+                outSet.UnionWith(liveIn[succ]);
+
+            var inSet = new HashSet<LocalVariable>(outSet);
+            for (var i = block.Instructions.Count - 1; i >= 0; i--)
+            {
+                var instruction = block.Instructions[i];
+                if (instruction.Destination is LocalVariable defined)
+                    inSet.Remove(defined);
+
+                foreach (var used in instruction.EnumerateReadLocals(includeStaticFieldLocals: false))
+                    inSet.Add(used);
+            }
+
+            if (!outSet.SetEquals(liveOut[block]) || !inSet.SetEquals(liveIn[block]))
+            {
+                liveOut[block] = outSet;
+                liveIn[block] = inSet;
+
+                foreach (var pred in block.Predecessors)
+                    worklist.Push(pred);
+            }
+        }
+
+        return liveOut;
+    }
+
     private static Dictionary<LocalVariable, int> CountUses(ISILControlFlowGraph cfg)
     {
         var counts = new Dictionary<LocalVariable, int>();

@@ -439,4 +439,81 @@ public class AnalysisBugFixTests
         Assert.That(cmp.OpCode, Is.EqualTo(OpCode.Not));
         Assert.That(cmp.Operands[1], Is.SameAs(flag));
     }
+
+    [Test]
+    public void SsaSimplifier_FoldsTrivialPhis()
+    {
+        var x = new LocalVariable("x", new Register(1, "x", 1));
+        var p1 = new LocalVariable("p1", new Register(1, "x", 2));
+        var p2 = new LocalVariable("p2", new Register(1, "x", 3));
+
+        var cfg = new ISILControlFlowGraph([
+            new(0, OpCode.Move, x, Imm(123)),
+            new(1, OpCode.Phi, p1, x),          // 1-input trivial phi
+            new(2, OpCode.Phi, p2, p2, p1),     // self-referencing trivial phi
+            new(3, OpCode.Return, p2),
+        ]);
+
+        SsaSimplifier.Run(cfg, []);
+
+        var ret = cfg.Instructions.Single(i => i.OpCode == OpCode.Return);
+        Assert.That(ret.Operands[0], Is.EqualTo(Imm(123)));
+    }
+
+    [Test]
+    public void LocalVariables_DoesNotPolluteUntypedPhiArmsWithByRefOrLockReturnToObject()
+    {
+        var appContext = TestGameLoader.LoadSimple2019Game();
+        var refType = appContext.AllTypes.First(t => !t.IsValueType && t.Fields.Any(f => !f.IsStatic && f.Offset > 0));
+        var field = refType.Fields.First(f => !f.IsStatic && f.Offset > 0);
+
+        // Method returns System.Object, creates new refType, accesses its field, then returns it
+        var obj = new LocalVariable("obj", new Register(1, "rax", 1));
+        var loaded = new LocalVariable("loaded", new Register(2, "rcx", 1));
+        var byRefArm = new LocalVariable("byRefArm", new Register(3, "rdx", 1)) { Type = refType.MakeByReferenceType() };
+        var untypedArm = new LocalVariable("untypedArm", new Register(3, "rdx", 2));
+        var phiDest = new LocalVariable("phiDest", new Register(3, "rdx", 3));
+
+        var loadField = new Instruction(1, OpCode.Move, loaded, new MemoryOperand(obj, addend: field.Offset));
+        var cfg = new ISILControlFlowGraph([
+            new(0, OpCode.Newobj, obj, refType),
+            loadField,
+            new(2, OpCode.Phi, phiDest, byRefArm, untypedArm),
+            new(3, OpCode.Return, obj),
+        ]);
+
+        var method = new InjectedMethodAnalysisContext(
+            appContext.SystemTypes.SystemObjectType, "ReturnsObj", appContext.SystemTypes.SystemObjectType, MethodAttributes.Public | MethodAttributes.Static, [])
+        {
+            ControlFlowGraph = cfg,
+            Locals = [obj, loaded, byRefArm, untypedArm, phiDest],
+            ParameterLocals = [],
+        };
+
+        LocalVariables.ResolveTypesAndFields(method);
+
+        Assert.That(obj.Type, Is.SameAs(refType), "concrete subtype must not be overwritten by System.Object return type");
+        Assert.That(loadField.Operands[1], Is.TypeOf<FieldReference>(), "derived field must still resolve");
+        Assert.That(phiDest.Type, Is.Null, "ByRef must not propagate across untyped phi arm");
+        Assert.That(untypedArm.Type, Is.Null, "untyped phi arm must not be polluted with ByRef");
+    }
+
+    [Test]
+    public void DeadCodeEliminator_RunPostSsaRemovesOverwrittenDeadDefAndKeepsLiveSelfUse()
+    {
+        var v0 = new LocalVariable("v0", new Register(1, "rax"));
+        var cfg = new ISILControlFlowGraph([
+            new(0, OpCode.Move, v0, Imm(1)),       // dead: overwritten before any read
+            new(1, OpCode.Move, v0, Imm(2)),       // live: read by Call(v0, v0)
+            new(2, OpCode.Call, Str("Foo"), v0, v0),
+            new(3, OpCode.Move, v0, Imm(3)),       // dead: never read after
+            new(4, OpCode.Return),
+        ]);
+
+        DeadCodeEliminator.RunPostSsa(cfg);
+
+        var liveMoves = cfg.Instructions.Where(i => i.OpCode == OpCode.Move).ToList();
+        Assert.That(liveMoves.Count, Is.EqualTo(1));
+        Assert.That(liveMoves[0].Operands[1], Is.EqualTo(Imm(2)));
+    }
 }

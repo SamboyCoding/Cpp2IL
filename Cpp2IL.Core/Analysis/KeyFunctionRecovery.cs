@@ -51,10 +51,8 @@ public static class KeyFunctionRecovery
                 RewriteRaiseException(instruction);
             else if (BoxFunctions.Contains(keyFunction))
                 RewriteBox(instruction);
-            else if (keyFunction == nameof(BaseKeyFunctionAddresses.il2cpp_vm_reflection_get_type_object))
+            else if (keyFunction is nameof(BaseKeyFunctionAddresses.il2cpp_vm_reflection_get_type_object) or nameof(BaseKeyFunctionAddresses.il2cpp_type_get_object))
                 RewriteTypeObject(instruction);
-            else if (keyFunction == nameof(BaseKeyFunctionAddresses.InternalCalls_Resolve))
-                RewriteInternalCallResolve(instruction, method);
         }
     }
 
@@ -97,45 +95,6 @@ public static class KeyFunctionRecovery
         var type = rawType is RuntimeClassTypeAnalysisContext rc ? rc.RepresentedType : rawType;
         instruction.OpCode = OpCode.Move;
         instruction.SetOperands(result, type);
-    }
-
-    private static void RewriteInternalCallResolve(Instruction instruction, MethodAnalysisContext method)
-    {
-        if (instruction.OpCode != OpCode.Call || instruction.Operands is not [_, var result, Immediate nameAddress, ..])
-            return;
-
-        if (ThrowHelperRecovery.ReadCStringAtVirtualAddress(method.AppContext, nameAddress.UnsignedValue, 256) is not { } name)
-            return;
-
-        if (ResolveInternalCallName(method.AppContext, name) is not { DeclaringType.DeclaringAssembly: { } assembly } resolved)
-            return;
-
-        var pointer = new RuntimeMethodInfoAnalysisContext(resolved, assembly);
-
-        instruction.OpCode = OpCode.Move;
-        instruction.SetOperands(result, pointer);
-
-        RewriteCachedPointerLoads(method, result, pointer);
-    }
-
-    private static void RewriteCachedPointerLoads(MethodAnalysisContext method, IOperand result, RuntimeMethodInfoAnalysisContext pointer)
-    {
-        var cache = method.ControlFlowGraph!.Instructions
-            .Where(i => i is { OpCode: OpCode.Move, Operands: [MemoryOperand { IsConstant: true }, _] })
-            .Where(i => ReferenceEquals(i.Operands[1], result))
-            .Select(i => ((MemoryOperand)i.Operands[0]).Addend)
-            .Distinct()
-            .ToList();
-
-        if (cache.Count != 1)
-            return;
-
-        foreach (var instruction in method.ControlFlowGraph.Instructions)
-        {
-            if (instruction is { OpCode: OpCode.Move, Operands: [LocalVariable destination, MemoryOperand { IsConstant: true } load] }
-                && load.Addend == cache[0])
-                instruction.SetOperands(destination, pointer);
-        }
     }
 
     internal static MethodAnalysisContext? ResolveInternalCallName(ApplicationAnalysisContext appContext, string name)

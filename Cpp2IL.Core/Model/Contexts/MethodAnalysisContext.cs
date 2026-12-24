@@ -418,44 +418,26 @@ public class MethodAnalysisContext : HasGenericParameters, IMethodInfoProvider, 
         BooleanFlagSimplifier.Run(this);
         DeadCodeEliminator.Run(this);
 
-        // Copy/constant propagation belongs in SSA, where one definition dominates all uses and phis
-        // make joins explicit, so forwarding a value is an unconditional global substitution.
         SsaSimplifier.Run(this);
 
-        // Folding a constant exposes more to propagate
-        for (var i = 0; i < 8 && ConstantFolder.Run(this); i++)
+        for (var i = 0; i < 8 && (ConstantFolder.Run(this) | ConstantBranchFolder.Run(ControlFlowGraph!)); i++)
             SsaSimplifier.Run(this);
 
         InternalCallGuardRemover.Run(this);
         KeyFunctionRecovery.Run(this);
+        CallArgumentTrimmer.Run(this);
+        DeadCodeEliminator.Run(this);
 
         SsaForm.Remove(this);
 
-        // Phi removal leaves a copy per merged version, most of which can share one local
         CopyCoalescer.Run(this);
-
-        // Now out of SSA: clean up the per-edge copies that phi removal introduced (a local can have
-        // several definitions merging at a join here, so this pass propagates conservatively), then
-        // drop dead locals.
         Simplifier.Simplify(this);
-
-        // Fix float literals
         FloatLiteralRecovery.Run(this);
-
-        // Runs late so the array type and length reach the allocation call as operands after copy propagation has inlined them
         ArrayRecovery.Run(this);
-
         LocalVariables.TypeAddressedLocals(this);
-
         ConstantBranchFolder.Run(this);
-
-        // Near-last, as it depends on the final block layout
         EqualityBranchInverter.Run(this);
-
-        // Every call that was going to resolve now has. Any argument registers it ended up
-        // not using are just keeping their definitions alive, so drop them.
-        CallArgumentTrimmer.Run(this);
-        DeadCodeEliminator.Run(this);
+        DeadCodeEliminator.RunPostSsa(this);
 
         LocalVariables.RemoveUnused(this);
     }

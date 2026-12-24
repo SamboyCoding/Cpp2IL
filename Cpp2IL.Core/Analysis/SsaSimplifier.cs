@@ -14,8 +14,9 @@ public static class SsaSimplifier
 
     public static void Run(ISILControlFlowGraph cfg, List<LocalVariable> parameterLocals)
     {
-        // dest -> value for every forwardable copy/constant. SSA's single-assignment property means a
-        // local is defined at most once, so there is never a conflicting entry for the same key.
+        SimplifyTrivialPhis(cfg);
+
+        // dest -> value for every forwardable copy/constant
         var forwarded = new Dictionary<LocalVariable, IOperand>();
 
         foreach (var block in cfg.Blocks)
@@ -29,19 +30,14 @@ public static class SsaSimplifier
         if (forwarded.Count == 0)
             return;
 
-        // Collapse copy chains (t1 := a; t2 := t1; ...) so each local maps straight to its final value.
         var resolved = new Dictionary<LocalVariable, IOperand>();
         foreach (var dest in forwarded.Keys)
             resolved[dest] = Resolve(dest, forwarded);
 
-        // One global substitution of every use.
         foreach (var block in cfg.Blocks)
             foreach (var instruction in block.Instructions)
                 ReplaceUses(instruction, resolved);
 
-        // A forwarded local is dead now - unless a use could not take its value (a constant cannot be
-        // a memory base/index, so such a use keeps the original local). Drop the defining Move only
-        // once the local truly has no reads left; the leftover nops are cleared by SsaForm.Remove.
         var reads = CollectReadLocals(cfg);
         foreach (var block in cfg.Blocks)
             foreach (var instruction in block.Instructions)
@@ -53,6 +49,43 @@ public static class SsaSimplifier
                     instruction.OpCode = OpCode.Nop;
                     instruction.SetOperands();
                 }
+    }
+
+    private static void SimplifyTrivialPhis(ISILControlFlowGraph cfg)
+    {
+        foreach (var block in cfg.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction.OpCode != OpCode.Phi || instruction.Operands.Count < 2)
+                    continue;
+
+                var dest = instruction.Operands[0];
+                var unique = (IOperand?)null;
+                var trivial = true;
+
+                for (var i = 1; i < instruction.Operands.Count; i++)
+                {
+                    var input = instruction.Operands[i];
+                    if (Equals(input, dest))
+                        continue;
+
+                    if (unique == null)
+                        unique = input;
+                    else if (!Equals(unique, input))
+                    {
+                        trivial = false;
+                        break;
+                    }
+                }
+
+                if (trivial && unique != null)
+                {
+                    instruction.OpCode = OpCode.Move;
+                    instruction.SetOperands(dest, unique);
+                }
+            }
+        }
     }
 
     // Follows local-to-local copies to the end of the chain. The visited set guards against a cycle a

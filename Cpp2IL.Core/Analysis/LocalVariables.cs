@@ -224,9 +224,6 @@ public static class LocalVariables
     /// </summary>
     public static void ResolveTypesAndFields(MethodAnalysisContext method)
     {
-        // Seed types from fixed ground truth - the method's own signature, and type-metadata global
-        // loads. Applied once up front and, being applied first, they win over anything inferred later.
-        PropagateFromReturn(method);
         PropagateFromParameters(method);
         SeedRuntimeClassTypes(method);
         SeedNewobjResults(method);
@@ -234,14 +231,17 @@ public static class LocalVariables
         SeedComparisonResults(method);
         SeedFloatLiterals(method);
 
-        // Everywhere there's a CallVoid after a Newobj, we can resolve the constructor call.
         MetadataResolver.ResolveConstructorCalls(method);
 
-        // Everything else is mutually enabling and so runs to a fixpoint: a typed receiver lets an
-        // ambiguous call resolve, a resolved call types its return value and arguments, a typed base
-        // lets a field offset resolve, a field load types its result, and any of those can be the
-        // receiver/base of the next step. Every pass is monotonic - it only resolves an operand or
-        // fills a previously-unknown type - so the loop converges.
+        RunFixpoint(method);
+
+        // seed return type only after concrete derived types have settled so returning a subtype as object does not lock it to object
+        if (PropagateFromReturn(method))
+            RunFixpoint(method);
+    }
+
+    private static void RunFixpoint(MethodAnalysisContext method)
+    {
         var changed = true;
         var loopCount = 0;
 
@@ -419,7 +419,7 @@ public static class LocalVariables
                     changed |= PropagateMove(instruction, method.AppContext.Binary.PointerSizeBytes);
                     break;
                 case OpCode.Phi:
-                    changed |= PropagatePhi(instruction);
+                    changed |= PropagatePhi(instruction, method.AppContext.SystemTypes.SystemObjectType);
                     break;
                 case OpCode.Add or OpCode.Subtract or OpCode.Multiply:
                     changed |= PropagateArithmetic(instruction, method);
@@ -512,9 +512,16 @@ public static class LocalVariables
         var destination = move.Operands[0];
         var source = move.Operands[1];
 
-        // Move local, local: copy a known type in whichever direction is missing it.
         if (destination is LocalVariable destLocal && source is LocalVariable sourceLocal)
-            return SetTypeIfUnknown(destLocal, sourceLocal.Type) || SetTypeIfUnknown(sourceLocal, destLocal.Type);
+        {
+            if (SetTypeIfUnknown(destLocal, sourceLocal.Type))
+                return true;
+
+            if (destLocal.Type != null && !IsSyntheticHandleOrByRef(destLocal.Type))
+                return SetTypeIfUnknown(sourceLocal, destLocal.Type);
+
+            return false;
+        }
 
         // Move local, field: a field load types its result with the field's type. This is the edge
         // that lets the loaded value go on to be the base of a further field access.
@@ -547,30 +554,55 @@ public static class LocalVariables
         return false;
     }
 
-    // A phi is a copy from each predecessor's value, so types flow both ways across it - mirroring
-    // the bidirectional Move copies it decays into once SSA is destroyed.
-    private static bool PropagatePhi(Instruction phi)
+    private static bool IsSyntheticHandleOrByRef(TypeAnalysisContext type) =>
+        type is RuntimeClassTypeAnalysisContext or StaticFieldStorageTypeAnalysisContext
+            or RgctxTableTypeAnalysisContext or MethodRgctxTableTypeAnalysisContext
+            or RuntimeMethodInfoAnalysisContext or RuntimeFieldInfoAnalysisContext
+            or ByRefTypeAnalysisContext;
+
+    private static bool PropagatePhi(Instruction phi, TypeAnalysisContext objectType)
     {
         if (phi.Operands[0] is not LocalVariable destination)
             return false;
 
         var changed = false;
 
-        // Forward: an untyped phi result takes the type of any typed input.
         if (destination.Type == null)
         {
+            var joined = (TypeAnalysisContext?)null;
+            var allTyped = true;
+            var hasSynthetic = false;
+            var conflict = false;
+
             for (var i = 1; i < phi.Operands.Count; i++)
             {
-                if (phi.Operands[i] is LocalVariable { Type: { } inputType })
+                if (phi.Operands[i] is not LocalVariable { Type: { } inputType })
                 {
-                    changed = SetTypeIfUnknown(destination, inputType);
-                    break;
+                    allTyped = false;
+                    continue;
+                }
+
+                if (IsSyntheticHandleOrByRef(inputType))
+                    hasSynthetic = true;
+
+                if (conflict)
+                    continue;
+
+                if (joined == null)
+                    joined = inputType;
+                else if (!ReferenceEquals(joined, inputType))
+                {
+                    joined = CommonSupertype(joined, inputType, objectType);
+                    if (joined == null)
+                        conflict = true;
                 }
             }
+
+            if (!conflict && joined != null && (!hasSynthetic || (allTyped && AllInputsSameType(phi, joined))))
+                changed |= SetTypeIfUnknown(destination, joined);
         }
 
-        // Backward: a typed phi result types each of its still-untyped inputs.
-        if (destination.Type != null)
+        if (destination.Type != null && !IsSyntheticHandleOrByRef(destination.Type))
         {
             for (var i = 1; i < phi.Operands.Count; i++)
             {
@@ -580,6 +612,37 @@ public static class LocalVariables
         }
 
         return changed;
+    }
+
+    private static bool AllInputsSameType(Instruction phi, TypeAnalysisContext expected)
+    {
+        for (var i = 1; i < phi.Operands.Count; i++)
+        {
+            if (phi.Operands[i] is not LocalVariable { Type: { } t } || !ReferenceEquals(t, expected))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static TypeAnalysisContext? CommonSupertype(TypeAnalysisContext a, TypeAnalysisContext b, TypeAnalysisContext objectType)
+    {
+        if (ReferenceEquals(a, b))
+            return a;
+
+        if (IsSyntheticHandleOrByRef(a) || IsSyntheticHandleOrByRef(b) || a.IsValueType || b.IsValueType)
+            return null;
+
+        var ancestors = new HashSet<TypeAnalysisContext>();
+        for (var cur = a; cur != null && ancestors.Add(cur); cur = cur.BaseType) { }
+
+        for (var cur = b; cur != null; cur = cur.BaseType)
+        {
+            if (ancestors.Contains(cur))
+                return cur;
+        }
+
+        return objectType;
     }
 
     private static bool PropagateFromCallParameters(MethodAnalysisContext method)
@@ -708,14 +771,19 @@ public static class LocalVariables
         }
     }
 
-    private static void PropagateFromReturn(MethodAnalysisContext method)
+    private static bool PropagateFromReturn(MethodAnalysisContext method)
     {
-        var returns = method.ControlFlowGraph!.Instructions.Where(i => i.OpCode == OpCode.Return);
+        if (method.IsVoid)
+            return false;
 
-        foreach (var instruction in returns)
+        var changed = false;
+
+        foreach (var instruction in method.ControlFlowGraph!.Instructions)
         {
-            if (instruction.Operands.Count == 1 && instruction.Operands[0] is LocalVariable local)
-                local.Type = method.ReturnType;
+            if (instruction.OpCode == OpCode.Return && instruction.Operands.Count == 1 && instruction.Operands[0] is LocalVariable local)
+                changed |= SetTypeIfUnknown(local, method.ReturnType);
         }
+
+        return changed;
     }
 }
