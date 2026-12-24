@@ -66,38 +66,20 @@ public static class IlGenerator
 
         definition.CilMethodBody = body;
 
-        // Make sure context.Locals actually has all locals (idk why it doesn't sometimes)
-        foreach (var operand in context.ControlFlowGraph.Instructions.SelectMany(i => i.Operands))
+        // Make sure context.Locals actually has all locals
+        var existingLocals = new HashSet<LocalVariable>(context.Locals);
+        var addLocalState = (existingLocals, context.Locals);
+        foreach (var block in context.ControlFlowGraph.Blocks)
         {
-            LocalVariable? local = null;
-
-            if (operand is FieldReference field)
-                local = field.Local;
-
-            if (operand is LocalVariable local2)
-                local = local2;
-
-            if (operand is MemoryOperand memory && memory.Base is LocalVariable local3)
-                local = local3;
-
-            var elementOperand = operand is AddressOf { Target: ArrayAccess elementAddress } ? elementAddress : operand;
-
-            if (elementOperand is ArrayAccess arrayAccess)
+            var blockInstructions = block.Instructions;
+            for (var i = 0; i < blockInstructions.Count; i++)
             {
-                local = arrayAccess.Array;
-
-                if (arrayAccess.Index is LocalVariable index && !context.Locals.Contains(index))
-                    context.Locals.Add(index);
+                blockInstructions[i].ForEachAllLocal(addLocalState, static (local, s) =>
+                {
+                    if (s.existingLocals.Add(local))
+                        s.Locals.Add(local);
+                });
             }
-
-            if (operand is ArrayLength arrayLength)
-                local = arrayLength.Array;
-
-            if (operand is AddressOf { Target: LocalVariable addressed })
-                local = addressed;
-
-            if (local != null && !context.Locals.Contains(local))
-                context.Locals.Add(local);
         }
 
         // Map ISIL locals to IL
@@ -616,29 +598,33 @@ public static class IlGenerator
     
     private static int ConstructorReceiverIndex(Instruction constructorCall) => constructorCall.OpCode == OpCode.CallVoid ? 1 : 2;
 
-    // Try find the follow up CallVoid for a constructor, after a Newobj.
     private static Instruction? FindConstructorCall(MethodAnalysisContext context, Instruction newobj)
     {
         var newObject = newobj.Operands[0];
+        var blocks = context.ControlFlowGraph!.Blocks;
+        var foundNewobj = false;
 
-        // The allocation and the constructor call routinely end up in different blocks
-        var instructions = context.ControlFlowGraph!.Instructions;
-        var index = instructions.IndexOf(newobj);
-
-        if (index < 0)
-            return null;
-
-        for (var i = index + 1; i < instructions.Count; i++)
+        for (var b = 0; b < blocks.Count; b++)
         {
-            var candidate = instructions[i];
+            var instructions = blocks[b].Instructions;
+            for (var i = 0; i < instructions.Count; i++)
+            {
+                var candidate = instructions[i];
+                if (!foundNewobj)
+                {
+                    if (ReferenceEquals(candidate, newobj))
+                        foundNewobj = true;
+                    continue;
+                }
 
-            if (candidate is not { OpCode: OpCode.Call or OpCode.CallVoid, Operands: [MethodAnalysisContext { Name: ".ctor" }, ..] })
-                continue;
+                if (candidate is not { OpCode: OpCode.Call or OpCode.CallVoid, Operands: [MethodAnalysisContext { Name: ".ctor" }, ..] })
+                    continue;
 
-            var receiver = ConstructorReceiverIndex(candidate);
+                var receiver = ConstructorReceiverIndex(candidate);
 
-            if (candidate.Operands.Count > receiver && ReferenceEquals(candidate.Operands[receiver], newObject))
-                return candidate;
+                if (candidate.Operands.Count > receiver && ReferenceEquals(candidate.Operands[receiver], newObject))
+                    return candidate;
+            }
         }
 
         return null;

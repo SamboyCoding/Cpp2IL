@@ -20,7 +20,8 @@ public static class MetadataInitGuardRemover
     // Rewrite any metadata init calls we didn't remove into movs.
     public static void RewriteUnguardedInits(MethodAnalysisContext method)
     {
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        foreach (var block in method.ControlFlowGraph!.Blocks)
+        foreach (var instruction in block.Instructions)
         {
             if (instruction.OpCode != OpCode.Call || instruction.Operands is not [StringLiteral { Value: InitializeRuntimeMetadata or InitializeMethod }, var result, var handle, ..])
                 continue;

@@ -24,18 +24,25 @@ public static class ArrayRecovery
 
     public static void Run(MethodAnalysisContext method)
     {
-        RecoverAccesses(method);
-        RecoverStructElementAddresses(method);
-        GroupInitialisers(method.ControlFlowGraph!);
+        var (hasStructArrayMem, hasNewArr) = RecoverAccesses(method);
+        if (hasStructArrayMem)
+            RecoverStructElementAddresses(method);
+        if (hasNewArr)
+            GroupInitialisers(method.ControlFlowGraph!);
     }
 
-    private static void RecoverAccesses(MethodAnalysisContext method)
+    private static (bool HasStructArrayMem, bool HasNewArr) RecoverAccesses(MethodAnalysisContext method)
     {
         var pointerSize = method.AppContext.Binary.PointerSizeBytes;
+        var hasStructArrayMem = false;
+        var hasNewArr = false;
 
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        foreach (var block in method.ControlFlowGraph!.Blocks)
+        foreach (var instruction in block.Instructions)
         {
             RecoverAllocation(instruction);
+            if (instruction.OpCode == OpCode.NewArr)
+                hasNewArr = true;
 
             for (var i = 0; i < instruction.Operands.Count; i++)
             {
@@ -51,8 +58,12 @@ public static class ArrayRecovery
 
                 if (ElementIndex(memory, arrayType, pointerSize) is { } index)
                     instruction.SetOperand(i, new ArrayAccess(array, index));
+                else if (arrayType.ElementType.IsValueType && ElementSize(arrayType.ElementType, pointerSize) == 0)
+                    hasStructArrayMem = true;
             }
         }
+
+        return (hasStructArrayMem, hasNewArr);
     }
 
     // Group initializers after an array allocation together so ILSpy decompiles them better
@@ -225,7 +236,8 @@ public static class ArrayRecovery
         var definitions = SingleDefinitions(cfg);
         var uses = CollectUses(cfg);
 
-        foreach (var instruction in cfg.Instructions)
+        foreach (var block in cfg.Blocks)
+        foreach (var instruction in block.Instructions)
         {
             if (instruction.IsCall)
             {
@@ -392,7 +404,8 @@ public static class ArrayRecovery
     {
         var definitions = new Dictionary<LocalVariable, Instruction?>();
 
-        foreach (var instruction in cfg.Instructions)
+        foreach (var block in cfg.Blocks)
+        foreach (var instruction in block.Instructions)
             if (instruction.Destination is LocalVariable destination)
                 definitions[destination] = definitions.ContainsKey(destination) ? null : instruction;
 
@@ -403,7 +416,8 @@ public static class ArrayRecovery
     {
         var uses = new Dictionary<LocalVariable, List<(Instruction, int)>>();
 
-        foreach (var instruction in cfg.Instructions)
+        foreach (var block in cfg.Blocks)
+        foreach (var instruction in block.Instructions)
         {
             var destIndex = instruction.Destination is LocalVariable ? instruction.DestinationOperandIndex : -1;
             for (var i = 0; i < instruction.Operands.Count; i++)

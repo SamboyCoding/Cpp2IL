@@ -21,34 +21,39 @@ public class SsaForm
         var ssa = new SsaForm();
         ssa.FindClobberingAddressTakes(graph);
 
-        graph.BuildUseDefLists(ssa._clobbering);
-
-        ssa.CollectRegisters(graph);
-        ssa.InsertPhiFunctions(graph, dominatorInfo);
+        var defSites = ssa.CollectRegistersAndDefSites(graph);
+        ssa.InsertPhiFunctions(defSites, dominatorInfo);
         ssa.Rename(graph.EntryBlock, dominatorInfo);
     }
 
-    // The address-takes whose slot is read again afterwards, and so have to be treated as definitions.
     private readonly HashSet<Instruction> _clobbering = [];
 
     private void FindClobberingAddressTakes(ISILControlFlowGraph graph)
     {
+        var visited = new HashSet<Block>();
+        var queue = new Queue<Block>();
+
         foreach (var block in graph.Blocks)
         {
-            for (var i = 0; i < block.Instructions.Count; i++)
+            var instructions = block.Instructions;
+            for (var i = 0; i < instructions.Count; i++)
             {
-                var instruction = block.Instructions[i];
+                var instruction = instructions[i];
+                var operands = instruction.Operands;
 
-                foreach (var operand in instruction.Operands)
+                for (var op = 0; op < operands.Count; op++)
                 {
-                    if (operand is AddressOf { Target: Register addressed } && IsReadAfter(block, i, addressed))
+                    if (operands[op] is AddressOf { Target: Register addressed } && IsReadAfter(block, i, addressed, visited, queue))
+                    {
                         _clobbering.Add(instruction);
+                        break;
+                    }
                 }
             }
         }
     }
 
-    private static bool IsReadAfter(Block block, int index, Register register)
+    private static bool IsReadAfter(Block block, int index, Register register, HashSet<Block> visited, Queue<Block> queue)
     {
         if (ScanForRead(block, index + 1, register, out var continuePastBlock))
             return true;
@@ -56,8 +61,10 @@ public class SsaForm
         if (!continuePastBlock)
             return false;
 
-        var visited = new HashSet<Block>();
-        var queue = new Queue<Block>(block.Successors);
+        visited.Clear();
+        queue.Clear();
+        foreach (var succ in block.Successors)
+            queue.Enqueue(succ);
 
         while (queue.Count > 0)
         {
@@ -127,47 +134,97 @@ public class SsaForm
         return false;
     }
 
-    private void CollectRegisters(ISILControlFlowGraph graph)
+    private Dictionary<int, HashSet<Block>> CollectRegistersAndDefSites(ISILControlFlowGraph graph)
     {
-        foreach (var instruction in graph.Instructions)
-            foreach (var register in EnumerateRegisters(instruction))
-                if (!_repr.ContainsKey(register.Number))
-                    _repr[register.Number] = register.Copy();
-    }
+        var defSites = new Dictionary<int, HashSet<Block>>();
 
-    private static IEnumerable<Register> EnumerateRegisters(Instruction instruction)
-    {
-        if (instruction.ImplicitDefinition is { } clobbered)
-            yield return clobbered;
-
-        foreach (var operand in instruction.Operands)
+        void AddRepr(Register reg)
         {
-            if (operand is Register register)
-                yield return register;
-            else if (operand is AddressOf { Target: Register addressed })
-                yield return addressed;
-            else if (operand is MemoryOperand memory)
+            if (!_repr.ContainsKey(reg.Number))
+                _repr[reg.Number] = reg.Copy();
+        }
+
+        void AddDef(int regNumber, Block block)
+        {
+            if (!defSites.TryGetValue(regNumber, out var sites))
+                defSites[regNumber] = sites = [];
+            sites.Add(block);
+        }
+
+        foreach (var block in graph.Blocks)
+        {
+            var instructions = block.Instructions;
+            for (var i = 0; i < instructions.Count; i++)
             {
-                if (memory.Base is Register baseRegister)
-                    yield return baseRegister;
-                if (memory.Index is Register indexRegister)
-                    yield return indexRegister;
+                var instruction = instructions[i];
+
+                if (instruction.Destination is Register destReg)
+                {
+                    AddRepr(destReg);
+                    AddDef(destReg.Number, block);
+                }
+
+                if (instruction.ImplicitDefinition is { } clobbered)
+                {
+                    AddRepr(clobbered);
+                    AddDef(clobbered.Number, block);
+                }
+
+                var isClobbering = _clobbering.Count > 0 && _clobbering.Contains(instruction);
+                var operands = instruction.Operands;
+                for (var op = 0; op < operands.Count; op++)
+                {
+                    switch (operands[op])
+                    {
+                        case Register register:
+                            AddRepr(register);
+                            break;
+                        case AddressOf { Target: Register addressed }:
+                            AddRepr(addressed);
+                            if (isClobbering)
+                                AddDef(addressed.Number, block);
+                            break;
+                        case MemoryOperand memory:
+                            if (memory.Base is Register baseRegister)
+                                AddRepr(baseRegister);
+                            if (memory.Index is Register indexRegister)
+                                AddRepr(indexRegister);
+                            break;
+                    }
+                }
             }
         }
+
+        return defSites;
     }
 
-    private void InsertPhiFunctions(ISILControlFlowGraph graph, DominatorInfo dominance)
+    private void InsertPhiFunctions(Dictionary<int, HashSet<Block>> defSites, DominatorInfo dominance)
     {
-        var defSites = GetDefinitionSites(graph);
+        var workList = new Queue<Block>();
+        var onWorkList = new HashSet<Block>();
+        var hasPhi = new HashSet<Block>();
 
-        foreach (var entry in defSites)
+        foreach (var kvp in defSites)
         {
-            var regNumber = entry.Key;
-            var sites = entry.Value;
+            var regNumber = kvp.Key;
+            var sites = kvp.Value;
+            if (sites.Count == 1)
+            {
+                using var enumerator = sites.GetEnumerator();
+                enumerator.MoveNext();
+                if (!dominance.DominanceFrontier.TryGetValue(enumerator.Current, out var singleFrontier) || singleFrontier.Count == 0)
+                    continue;
+            }
 
-            var workList = new Queue<Block>(sites);
-            var onWorkList = new HashSet<Block>(sites);
-            var hasPhi = new HashSet<Block>();
+            workList.Clear();
+            onWorkList.Clear();
+            hasPhi.Clear();
+
+            foreach (var site in sites)
+            {
+                workList.Enqueue(site);
+                onWorkList.Add(site);
+            }
 
             while (workList.Count > 0)
             {
@@ -178,39 +235,16 @@ public class SsaForm
 
                 foreach (var frontierBlock in frontier)
                 {
-                    // Only one phi per (block, register).
                     if (!hasPhi.Add(frontierBlock))
                         continue;
 
                     InsertPhiSkeleton(frontierBlock, regNumber);
 
-                    // Inserting a phi is itself a definition, so propagate to its frontier too.
                     if (onWorkList.Add(frontierBlock))
                         workList.Enqueue(frontierBlock);
                 }
             }
         }
-    }
-
-    private static Dictionary<int, HashSet<Block>> GetDefinitionSites(ISILControlFlowGraph graph)
-    {
-        var defSites = new Dictionary<int, HashSet<Block>>();
-
-        foreach (var block in graph.Blocks)
-        {
-            foreach (var operand in block.Def)
-            {
-                if (operand is not Register register)
-                    continue;
-
-                if (!defSites.TryGetValue(register.Number, out var sites))
-                    defSites[register.Number] = sites = [];
-
-                sites.Add(block);
-            }
-        }
-
-        return defSites;
     }
 
     private void InsertPhiSkeleton(Block block, int regNumber)
@@ -226,76 +260,97 @@ public class SsaForm
 
     private void Rename(Block initialBlock, DominatorInfo dominance)
     {
-        var remaining = new Stack<(Stack<Block>, List<int>)>();
-        remaining.Push((new Stack<Block>([initialBlock]), []));
+        var definedStack = new List<int>();
+        var frames = new Stack<(Block Block, List<Block>? Children, int ChildIndex, int SavedDefCount)>();
+        EnterBlock(initialBlock, dominance, definedStack, frames);
 
-        while (remaining.Count > 0)
+        while (frames.Count > 0)
         {
-            var (blocks, parentDefinedRegisters) = remaining.Pop();
-            if (blocks.Count == 0)
+            var (block, children, childIndex, savedDefCount) = frames.Pop();
+            if (children != null && childIndex < children.Count)
             {
-                // Leaving the block: pop the versions it defined.
-                foreach (var regNumber in parentDefinedRegisters)
-                    _stacks[regNumber].Pop();
-
+                frames.Push((block, children, childIndex + 1, savedDefCount));
+                EnterBlock(children[childIndex], dominance, definedStack, frames);
                 continue;
             }
 
-            var block = blocks.Pop();
-            remaining.Push((blocks, parentDefinedRegisters));
-
-            // Register numbers newly defined in this block, so we can pop their versions on the way out.
-            var definedHere = new List<int>();
-
-            foreach (var instruction in block.Instructions)
-            {
-                // A phi's operands belong to the incoming edges, so they are filled by predecessors;
-                // only its destination is renamed here.
-                if (instruction.OpCode != OpCode.Phi)
-                    RewriteUses(instruction);
-
-                if (instruction.Destination is Register definition)
-                    instruction.Destination = NewName(definition, definedHere);
-
-                // Nothing to write the new version back into, but taking it off the stack is the point: reads
-                // after this one can't reach back past the call
-                if (instruction.ImplicitDefinition is { } clobbered)
-                    instruction.ImplicitDefinition = NewName(clobbered, definedHere);
-
-                for (var i = 0; i < instruction.Operands.Count; i++)
-                {
-                    // Taking a slot's address lets the callee assign it, so the slot stops holding anything that reached this point, UNLESS
-                    // nothing reads it afterwards, in which case any write is unobservable and the callee is only reading the value it has now
-                    if (instruction.Operands[i] is AddressOf { Target: Register addressed })
-                        instruction.SetOperand(i, new AddressOf(_clobbering.Contains(instruction)
-                            ? NewName(addressed, definedHere)
-                            : CurrentVersion(addressed.Number)));
-                }
-            }
-
-            // Resolve the phi operands of successors that correspond to this block's outgoing edges.
-            foreach (var successor in block.Successors.Distinct())
-            {
-                for (var predIndex = 0; predIndex < successor.Predecessors.Count; predIndex++)
-                {
-                    if (successor.Predecessors[predIndex] != block)
-                        continue;
-
-                    foreach (var phi in successor.Instructions)
-                    {
-                        if (phi.OpCode != OpCode.Phi)
-                            continue;
-
-                        var regNumber = ((Register)phi.Operands[0]).Number;
-                        phi.SetOperand(1 + predIndex, CurrentVersion(regNumber));
-                    }
-                }
-            }
-
-            // Recurse over the dominator tree.
-            dominance.DominanceTree.TryGetValue(block, out var children);
-            remaining.Push((new Stack<Block>(children ?? []), definedHere));
+            for (var i = definedStack.Count - 1; i >= savedDefCount; i--)
+                _stacks[definedStack[i]].Pop();
+            if (definedStack.Count > savedDefCount)
+                definedStack.RemoveRange(savedDefCount, definedStack.Count - savedDefCount);
         }
+    }
+
+    private void EnterBlock(Block block, DominatorInfo dominance, List<int> definedStack,
+        Stack<(Block Block, List<Block>? Children, int ChildIndex, int SavedDefCount)> frames)
+    {
+        var savedDefCount = definedStack.Count;
+        var instructions = block.Instructions;
+
+        for (var ii = 0; ii < instructions.Count; ii++)
+        {
+            var instruction = instructions[ii];
+
+            if (instruction.OpCode != OpCode.Phi)
+                RewriteUses(instruction);
+
+            if (instruction.Destination is Register definition)
+                instruction.Destination = NewName(definition, definedStack);
+
+            if (instruction.ImplicitDefinition is { } clobbered)
+                instruction.ImplicitDefinition = NewName(clobbered, definedStack);
+
+            var hasClobber = _clobbering.Count > 0 && _clobbering.Contains(instruction);
+            var operands = instruction.Operands;
+            for (var i = 0; i < operands.Count; i++)
+            {
+                if (operands[i] is AddressOf { Target: Register addressed })
+                    instruction.SetOperand(i, new AddressOf(hasClobber
+                        ? NewName(addressed, definedStack)
+                        : CurrentVersion(addressed.Number)));
+            }
+        }
+
+        var succs = block.Successors;
+        for (var s = 0; s < succs.Count; s++)
+        {
+            var successor = succs[s];
+            var duplicate = false;
+            for (var prev = 0; prev < s; prev++)
+            {
+                if (succs[prev] == successor)
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate)
+                continue;
+
+            var succInstructions = successor.Instructions;
+            if (succInstructions.Count == 0 || succInstructions[0].OpCode != OpCode.Phi)
+                continue;
+
+            var preds = successor.Predecessors;
+            for (var predIndex = 0; predIndex < preds.Count; predIndex++)
+            {
+                if (preds[predIndex] != block)
+                    continue;
+
+                for (var pi = 0; pi < succInstructions.Count; pi++)
+                {
+                    var phi = succInstructions[pi];
+                    if (phi.OpCode != OpCode.Phi)
+                        break;
+
+                    var regNumber = ((Register)phi.Operands[0]).Number;
+                    phi.SetOperand(1 + predIndex, CurrentVersion(regNumber));
+                }
+            }
+        }
+
+        dominance.DominanceTree.TryGetValue(block, out var children);
+        frames.Push((block, children, 0, savedDefCount));
     }
 
     private void RewriteUses(Instruction instruction)

@@ -42,18 +42,17 @@ public class Instruction : IOperand
 
     public bool IsAssignment => Destination != null;
 
-    public OperandList Sources => new(_sources.Value);
-    private Lazy<List<IOperand>> _sources;
+    public OperandList Sources => new(_sources ??= GetSources());
+    private List<IOperand>? _sources;
 
-    public OperandList SourcesAndConstants => new(_sourcesAndConstants.Value);
-    private Lazy<List<IOperand>> _sourcesAndConstants;
+    public OperandList SourcesAndConstants => new(_sourcesAndConstants ??= GetSources(false));
+    private List<IOperand>? _sourcesAndConstants;
 
     public Instruction(int index, OpCode opcode, params List<IOperand> operands)
     {
         Index = index;
         OpCode = opcode;
         _operands = operands;
-        ResetSources();
     }
 
     [MemberNotNull(nameof(_operands))]
@@ -154,16 +153,10 @@ public class Instruction : IOperand
         }
     }
 
-    [MemberNotNull(nameof(_sources), nameof(_sourcesAndConstants))]
     private void ResetSources()
     {
-        if (_sources is { IsValueCreated: false } && _sourcesAndConstants is { IsValueCreated: false })
-        {
-            return;
-        }
-
-        _sources = new Lazy<List<IOperand>>(() => GetSources());
-        _sourcesAndConstants = new Lazy<List<IOperand>>(() => GetSources(false));
+        _sources = null;
+        _sourcesAndConstants = null;
     }
 
     private List<IOperand> GetSources(bool constantsOnly = true)
@@ -241,6 +234,58 @@ public class Instruction : IOperand
             Block block => $"@b{block.ID}",
             _ => operand.ToString()!
         };
+    }
+
+    public void ForEachReadLocal<TState>(TState state, Action<LocalVariable, TState> action, bool includeStaticFieldLocals = true)
+    {
+        var destIndex = Destination is LocalVariable ? DestinationOperandIndex : -1;
+        var count = _operands.Count;
+
+        for (var i = 0; i < count; i++)
+        {
+            if (i == destIndex)
+                continue;
+
+            ForEachOperandLocal(_operands[i], state, action, includeStaticFieldLocals);
+        }
+    }
+
+    public void ForEachAllLocal<TState>(TState state, Action<LocalVariable, TState> action, bool includeStaticFieldLocals = true)
+    {
+        var count = _operands.Count;
+        for (var i = 0; i < count; i++)
+            ForEachOperandLocal(_operands[i], state, action, includeStaticFieldLocals);
+    }
+
+    public static void ForEachOperandLocal<TState>(IOperand operand, TState state, Action<LocalVariable, TState> action, bool includeStaticFieldLocals = true)
+    {
+        switch (operand)
+        {
+            case LocalVariable local:
+                action(local, state);
+                break;
+            case MemoryOperand memory:
+                if (memory.Base is LocalVariable baseLocal)
+                    action(baseLocal, state);
+                if (memory.Index is LocalVariable indexLocal)
+                    action(indexLocal, state);
+                break;
+            case FieldReference field when includeStaticFieldLocals || !field.Field.IsStatic:
+                if (field.Local != null)
+                    action(field.Local, state);
+                break;
+            case ArrayAccess access:
+                action(access.Array, state);
+                if (access.Index is LocalVariable arrayIndexLocal)
+                    action(arrayIndexLocal, state);
+                break;
+            case ArrayLength length:
+                action(length.Array, state);
+                break;
+            case AddressOf { Target: { } target }:
+                ForEachOperandLocal(target, state, action, includeStaticFieldLocals);
+                break;
+        }
     }
 
     public IEnumerable<LocalVariable> EnumerateReadLocals(bool includeStaticFieldLocals = true)

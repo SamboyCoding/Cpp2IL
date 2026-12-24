@@ -147,29 +147,53 @@ public class ISILControlFlowGraph
 
     public void RemoveNops()
     {
-        var usedAsTarget = new HashSet<Instruction>();
+        var usedAsTarget = (HashSet<Instruction>?)null;
 
-        // Get all instructions used as branch targets
-        foreach (var block in Blocks)
+        for (var b = 0; b < Blocks.Count; b++)
         {
-            foreach (var instr in block.Instructions)
+            var instructions = Blocks[b].Instructions;
+            for (var i = 0; i < instructions.Count; i++)
             {
-                foreach (var operand in instr.Operands)
+                var operands = instructions[i].Operands;
+                for (var j = 0; j < operands.Count; j++)
                 {
-                    if (operand is Instruction target)
+                    if (operands[j] is Instruction target)
+                    {
+                        usedAsTarget ??= [];
                         usedAsTarget.Add(target);
+                    }
                 }
             }
         }
 
-        // Build replacement map for NOPs that are safe to replace
-        var instructionReplacement = new Dictionary<Instruction, Instruction>();
-        foreach (var block in Blocks)
+        if (usedAsTarget == null)
         {
-            Instruction? replacement = null;
-            for (var i = block.Instructions.Count - 1; i >= 0; i--)
+            for (var b = 0; b < Blocks.Count; b++)
             {
-                var instr = block.Instructions[i];
+                var instructions = Blocks[b].Instructions;
+                var write = 0;
+                for (var read = 0; read < instructions.Count; read++)
+                {
+                    var instr = instructions[read];
+                    if (instr.OpCode != OpCode.Nop)
+                        instructions[write++] = instr;
+                }
+
+                if (write < instructions.Count)
+                    instructions.RemoveRange(write, instructions.Count - write);
+            }
+
+            return;
+        }
+
+        var instructionReplacement = new Dictionary<Instruction, Instruction>();
+        for (var b = 0; b < Blocks.Count; b++)
+        {
+            var instructions = Blocks[b].Instructions;
+            var replacement = (Instruction?)null;
+            for (var i = instructions.Count - 1; i >= 0; i--)
+            {
+                var instr = instructions[i];
                 if (instr.OpCode == OpCode.Nop)
                 {
                     if (replacement != null && !usedAsTarget.Contains(instr))
@@ -182,23 +206,37 @@ public class ISILControlFlowGraph
             }
         }
 
-        // Update operands
-        foreach (var block in Blocks)
+        if (instructionReplacement.Count > 0)
         {
-            foreach (var instr in block.Instructions)
+            for (var b = 0; b < Blocks.Count; b++)
             {
-                for (var i = 0; i < instr.Operands.Count; i++)
+                var instructions = Blocks[b].Instructions;
+                for (var i = 0; i < instructions.Count; i++)
                 {
-                    if (instr.Operands[i] is Instruction target && instructionReplacement.TryGetValue(target, out var newTarget))
-                        instr.SetOperand(i, newTarget);
+                    var instr = instructions[i];
+                    var operands = instr.Operands;
+                    for (var j = 0; j < operands.Count; j++)
+                    {
+                        if (operands[j] is Instruction target && instructionReplacement.TryGetValue(target, out var newTarget))
+                            instr.SetOperand(j, newTarget);
+                    }
                 }
             }
         }
 
-        // Remove NOPs
-        foreach (var block in Blocks)
+        for (var b = 0; b < Blocks.Count; b++)
         {
-            block.Instructions.RemoveAll(i => i.OpCode == OpCode.Nop && !usedAsTarget.Contains(i));
+            var instructions = Blocks[b].Instructions;
+            var write = 0;
+            for (var read = 0; read < instructions.Count; read++)
+            {
+                var instr = instructions[read];
+                if (instr.OpCode != OpCode.Nop || usedAsTarget.Contains(instr))
+                    instructions[write++] = instr;
+            }
+
+            if (write < instructions.Count)
+                instructions.RemoveRange(write, instructions.Count - write);
         }
     }
 

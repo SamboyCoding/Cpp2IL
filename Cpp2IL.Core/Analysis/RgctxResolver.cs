@@ -13,6 +13,14 @@ public static class RgctxResolver
 {
     public static bool Run(MethodAnalysisContext method)
     {
+        var changed = false;
+        foreach (var block in method.ControlFlowGraph!.Blocks)
+            changed |= Run(method, block.Instructions);
+        return changed;
+    }
+
+    internal static bool Run(MethodAnalysisContext method, List<Instruction> instructions)
+    {
         var pointerSize = method.AppContext.Binary.PointerSizeBytes;
         var klassOffset = Il2CppRuntimeOffsets.MethodInfoKlass(method.AppContext);
         var rgctxOffset = Il2CppRuntimeOffsets.ClassRgctx(method.AppContext);
@@ -20,8 +28,9 @@ public static class RgctxResolver
 
         var changed = false;
 
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        for (var i = 0; i < instructions.Count; i++)
         {
+            var instruction = instructions[i];
             if (instruction.OpCode != OpCode.Move || instruction.Operands.Count < 2)
                 continue;
 

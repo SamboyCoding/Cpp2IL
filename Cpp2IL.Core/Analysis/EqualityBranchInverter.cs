@@ -15,15 +15,27 @@ public static class EqualityBranchInverter
     {
         var definitions = new Dictionary<LocalVariable, Instruction>();
         var appearances = new Dictionary<LocalVariable, int>();
+        var hasEqualityCall = false;
 
-        foreach (var instruction in cfg.Instructions)
+        foreach (var block in cfg.Blocks)
         {
-            if (instruction.Destination is LocalVariable destination)
-                definitions[destination] = instruction;
+            var instructions = block.Instructions;
+            for (var i = 0; i < instructions.Count; i++)
+            {
+                var instruction = instructions[i];
+                if (instruction.Destination is LocalVariable destination)
+                    definitions[destination] = instruction;
 
-            foreach (var local in instruction.EnumerateAllLocals())
-                appearances[local] = (appearances.TryGetValue(local, out var count) ? count : 0) + 1;
+                if (instruction.IsCall && instruction.Operands[0] is MethodAnalysisContext { Name: "op_Equality" or "op_Inequality" })
+                    hasEqualityCall = true;
+
+                instruction.ForEachAllLocal(appearances, static (local, counts) =>
+                    counts[local] = counts.TryGetValue(local, out var count) ? count + 1 : 1);
+            }
         }
+
+        if (!hasEqualityCall)
+            return;
 
         foreach (var block in cfg.Blocks)
         {
@@ -37,19 +49,18 @@ public static class EqualityBranchInverter
                 || jump.Operands[1] is not LocalVariable condition)
                 continue;
 
-            if (block.Successors.FirstOrDefault(successor => successor != taken) is not { } fallenThrough
-                || taken == cfg.ExitBlock || fallenThrough == cfg.ExitBlock)
-                continue;
-
-            if (!ShouldFlip(taken, fallenThrough, block))
-                continue;
-
-            // must be 2 appearances (definition, and this branch we're looking at), so we don't change anything which has side effects
             if (Appearances(appearances, condition) != 2
                 || !definitions.TryGetValue(condition, out var definition)
                 || !definition.IsCall
                 || definition.Operands[0] is not MethodAnalysisContext called
                 || InverseOperator(called) is not { } inverse)
+                continue;
+
+            if (block.Successors.FirstOrDefault(successor => successor != taken) is not { } fallenThrough
+                || taken == cfg.ExitBlock || fallenThrough == cfg.ExitBlock)
+                continue;
+
+            if (!ShouldFlip(taken, fallenThrough, block))
                 continue;
 
             definition.SetOperand(0, inverse);

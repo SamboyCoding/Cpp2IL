@@ -365,55 +365,34 @@ public class MethodAnalysisContext : HasGenericParameters, IMethodInfoProvider, 
         ParameterOperands = AppContext.InstructionSet.GetParameterOperandsFromMethod(this);
 
         if (ConvertedIsil.Count == 0)
-            return; //Nothing to do, empty function
+            return;
 
         ControlFlowGraph = new ISILControlFlowGraph(ConvertedIsil);
 
-        // Indirect jumps/calls should probably be resolved here before stack analysis
-
         StackAnalyzer.Analyze(this);
-
-        // Dominator info must be computed after stack analysis, which removes unreachable/empty
-        // blocks and would otherwise leave the dominator tree out of sync with the graph SSA sees.
         DominatorInfo = new DominatorInfo(ControlFlowGraph);
 
-        // Create locals
         SsaForm.Build(this);
         LocalVariables.CreateAll(this);
 
-        // Fold the explicit per-comparison flag arithmetic back into single relational comparisons,
-        // then eliminate the now-dead flag computations. Both run in SSA form, where each
-        // flag/temporary has a single, version-stable definition.
         FlagConditionRecovery.Run(this);
         DeadCodeEliminator.Run(this);
 
-        // Resolve call targets, strings and getters, then run the combined type-propagation and
-        // field-resolution fixpoint - all while still in SSA form, so every local is
-        // single-assignment and a type, once known, is stable for that value.
         MetadataResolver.ResolveAll(this);
 
-        // Resolve KeyFunctionAddress calls, then collect what removing the write barriers left dead.
         KeyFunctionRecovery.Run(this);
         DeadCodeEliminator.Run(this);
 
-        // Delete any il2cpp_codegen_initialize_runtime_metadata/il2cpp_codegen_initialize_method
         MetadataInitGuardRemover.Run(this);
-
-        // Delete inlined GC write barriers
         WriteBarrierRecovery.Run(this);
-
         InjectedCheckRemover.Run(this);
-
         InterfaceDispatchRecovery.Run(this);
 
         LocalVariables.ResolveTypesAndFields(this);
 
-        // Needs the MethodInfo* receivers typed, so runs after resolution unlike the class-init guards
         MetadataInitGuardRemover.RunRgctx(this);
-
         MetadataInitGuardRemover.RewriteUnguardedInits(this);
 
-        // Needs type resolved for delegate locals
         DelegateInvokeRecovery.Run(this);
         BooleanFlagSimplifier.Run(this);
         DeadCodeEliminator.Run(this);

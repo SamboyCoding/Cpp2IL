@@ -168,30 +168,53 @@ public static class InternalCallGuardRemover
 
     private static bool BindCallsToResolvedPointers(ISILControlFlowGraph cfg)
     {
+        var hasIndirect = false;
+        var blocks = cfg.Blocks;
+        for (var b = 0; b < blocks.Count && !hasIndirect; b++)
+        {
+            var instructions = blocks[b].Instructions;
+            for (var i = 0; i < instructions.Count; i++)
+            {
+                if (instructions[i].OpCode == OpCode.IndirectCall)
+                {
+                    hasIndirect = true;
+                    break;
+                }
+            }
+        }
+
+        if (!hasIndirect)
+            return false;
+
         var pointers = new Dictionary<LocalVariable, MethodAnalysisContext>();
 
         bool Learn()
         {
             var learned = false;
 
-            foreach (var instruction in cfg.Instructions)
+            for (var b = 0; b < blocks.Count; b++)
             {
-                if (instruction.Destination is not LocalVariable destination || pointers.ContainsKey(destination))
-                    continue;
-
-                var source = instruction switch
+                var instructions = blocks[b].Instructions;
+                for (var i = 0; i < instructions.Count; i++)
                 {
-                    { OpCode: OpCode.Move, Operands: [_, RuntimeMethodInfoAnalysisContext { RepresentedMethod: { } represented }] } => represented,
-                    { OpCode: OpCode.Move, Operands: [_, LocalVariable copied] } when pointers.TryGetValue(copied, out var known) => known,
-                    { OpCode: OpCode.Phi } => CommonPhiMethod(instruction, pointers),
-                    _ => null,
-                };
+                    var instruction = instructions[i];
+                    if (instruction.Destination is not LocalVariable destination || pointers.ContainsKey(destination))
+                        continue;
 
-                if (source == null)
-                    continue;
+                    var source = instruction switch
+                    {
+                        { OpCode: OpCode.Move, Operands: [_, RuntimeMethodInfoAnalysisContext { RepresentedMethod: { } represented }] } => represented,
+                        { OpCode: OpCode.Move, Operands: [_, LocalVariable copied] } when pointers.TryGetValue(copied, out var known) => known,
+                        { OpCode: OpCode.Phi } => CommonPhiMethod(instruction, pointers),
+                        _ => null,
+                    };
 
-                pointers[destination] = source;
-                learned = true;
+                    if (source == null)
+                        continue;
+
+                    pointers[destination] = source;
+                    learned = true;
+                }
             }
 
             return learned;
@@ -201,25 +224,30 @@ public static class InternalCallGuardRemover
 
         var changed = false;
 
-        foreach (var instruction in cfg.Instructions)
+        for (var b = 0; b < blocks.Count; b++)
         {
-            if (instruction.OpCode != OpCode.IndirectCall)
-                continue;
-
-            var resolved = instruction.Operands[0] switch
+            var instructions = blocks[b].Instructions;
+            for (var i = 0; i < instructions.Count; i++)
             {
-                LocalVariable target when pointers.TryGetValue(target, out var known) => known,
-                RuntimeMethodInfoAnalysisContext { RepresentedMethod: { } direct } => direct,
-                _ => null,
-            };
+                var instruction = instructions[i];
+                if (instruction.OpCode != OpCode.IndirectCall)
+                    continue;
 
-            if (resolved == null)
-                continue;
+                var resolved = instruction.Operands[0] switch
+                {
+                    LocalVariable target when pointers.TryGetValue(target, out var known) => known,
+                    RuntimeMethodInfoAnalysisContext { RepresentedMethod: { } direct } => direct,
+                    _ => null,
+                };
 
-            instruction.OpCode = OpCode.Call; // same operand layout, and the target is known now
-            instruction.SetOperand(0, resolved);
-            resolved.AppContext.InstructionSet.CallingConventionResolver?.RemapRawArguments(instruction, resolved);
-            changed = true;
+                if (resolved == null)
+                    continue;
+
+                instruction.OpCode = OpCode.Call;
+                instruction.SetOperand(0, resolved);
+                resolved.AppContext.InstructionSet.CallingConventionResolver?.RemapRawArguments(instruction, resolved);
+                changed = true;
+            }
         }
 
         return changed;

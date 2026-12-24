@@ -255,10 +255,8 @@ public class StackAnalyzer
 
     private static void ReplaceStackWithRegisters(MethodAnalysisContext method)
     {
-        var instructions = method.ControlFlowGraph!.Instructions;
-
-        // Replace stack offset operands
-        foreach (var instruction in instructions)
+        foreach (var block in method.ControlFlowGraph!.Blocks)
+        foreach (var instruction in block.Instructions)
         {
             for (var i = 0; i < instruction.Operands.Count; i++)
             {

@@ -151,9 +151,11 @@ public static class SsaSimplifier
         var reads = new HashSet<LocalVariable>();
 
         foreach (var block in cfg.Blocks)
-            foreach (var instruction in block.Instructions)
-                foreach (var used in instruction.EnumerateReadLocals())
-                    reads.Add(used);
+        {
+            var instructions = block.Instructions;
+            for (var i = 0; i < instructions.Count; i++)
+                instructions[i].ForEachReadLocal(reads, static (local, set) => set.Add(local));
+        }
 
         return reads;
     }

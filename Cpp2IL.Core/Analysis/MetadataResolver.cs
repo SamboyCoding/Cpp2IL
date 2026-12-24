@@ -27,20 +27,23 @@ public static class MetadataResolver
         var cfg = method.ControlFlowGraph!;
         var definitions = AnalysisHelpers.BuildDefMap(cfg);
 
-        foreach (var instruction in cfg.Instructions)
+        foreach (var block in cfg.Blocks)
         {
-            if (instruction.OpCode != OpCode.Call || instruction.Operands[1] is not LocalVariable result)
-                continue;
-
-            for (var i = 2; i < instruction.Operands.Count; i++)
+            foreach (var instruction in block.Instructions)
             {
-                if (LiteralSlotAddress(instruction.Operands[i], definitions) is not { } address
-                    || libContext.GetLiteralByAddress(address) is not { } literal)
+                if (instruction.OpCode != OpCode.Call || instruction.Operands[1] is not LocalVariable result)
                     continue;
 
-                instruction.OpCode = OpCode.Move;
-                instruction.SetOperands(result, new StringLiteral(literal));
-                break;
+                for (var i = 2; i < instruction.Operands.Count; i++)
+                {
+                    if (LiteralSlotAddress(instruction.Operands[i], definitions) is not { } address
+                        || libContext.GetLiteralByAddress(address) is not { } literal)
+                        continue;
+
+                    instruction.OpCode = OpCode.Move;
+                    instruction.SetOperands(result, new StringLiteral(literal));
+                    break;
+                }
             }
         }
     }
@@ -57,77 +60,77 @@ public static class MetadataResolver
     private static void ResolveMetadataUsages(MethodAnalysisContext method)
     {
         var libContext = method.AppContext.LibCpp2IlContext;
-        var instructions = method.ControlFlowGraph!.Instructions;
-        var numericLocals = CollectNumericUseLocals(instructions);
+        var blocks = method.ControlFlowGraph!.Blocks;
+        var numericLocals = CollectNumericUseLocals(blocks);
 
-        foreach (var instruction in instructions)
+        foreach (var block in blocks)
         {
-            if (instruction.OpCode != OpCode.Move)
-                continue;
-
-            if (instruction.Operands[0] is not LocalVariable destination)
-                continue;
-
-            var address = instruction.Operands[1] switch
+            foreach (var instruction in block.Instructions)
             {
-                MemoryOperand { Base: null, Index: null, Scale: 0 } memory => (ulong)memory.Addend,
-                Immediate immediate when !numericLocals.Contains(destination) => immediate.UnsignedValue,
-                _ => 0ul,
-            };
+                if (instruction.OpCode != OpCode.Move)
+                    continue;
 
-            if (address == 0)
-                continue;
+                if (instruction.Operands[0] is not LocalVariable destination)
+                    continue;
 
-            // String literal.
-            var stringLiteral = libContext.GetLiteralByAddress(address);
-            if (stringLiteral != null)
-            {
-                instruction.SetOperand(1, new StringLiteral(stringLiteral));
-                continue;
-            }
-
-            // Type metadata usage (Il2CppType* / Il2CppClass*).
-            if (method.DeclaringType is { } declaringType)
-            {
-                var typeGlobal = libContext.GetTypeGlobalByAddress(address);
-                if (typeGlobal != null)
+                var address = instruction.Operands[1] switch
                 {
-                    instruction.SetOperand(1, declaringType.AppContext.ResolveIl2CppType(typeGlobal));
+                    MemoryOperand { Base: null, Index: null, Scale: 0 } memory => (ulong)memory.Addend,
+                    Immediate immediate when !numericLocals.Contains(destination) => immediate.UnsignedValue,
+                    _ => 0ul,
+                };
+
+                if (address == 0)
+                    continue;
+
+                var stringLiteral = libContext.GetLiteralByAddress(address);
+                if (stringLiteral != null)
+                {
+                    instruction.SetOperand(1, new StringLiteral(stringLiteral));
                     continue;
                 }
-            }
 
-            // Method metadata usage (MethodInfo*). On metadata v27+ GetMethodGlobalByAddress can return
-            // any global, so confirm it is actually a method before resolving - the resolver's switch
-            // throws on other usage kinds.
-            var methodUsage = libContext.GetMethodGlobalByAddress(address);
-            if (methodUsage?.Type is MetadataUsageType.MethodDef or MetadataUsageType.MethodRef
-                && method.AppContext.ResolveContextForMethod(methodUsage) is { DeclaringType: { } methodDeclaringType } methodContext)
-            {
-                instruction.SetOperand(1, new RuntimeMethodInfoAnalysisContext(methodContext, methodDeclaringType.DeclaringAssembly));
-                continue;
-            }
+                if (method.DeclaringType is { } declaringType)
+                {
+                    var typeGlobal = libContext.GetTypeGlobalByAddress(address);
+                    if (typeGlobal != null)
+                    {
+                        instruction.SetOperand(1, declaringType.AppContext.ResolveIl2CppType(typeGlobal));
+                        continue;
+                    }
+                }
 
-            // Field metadata usage (FieldInfo*), e.g. the RuntimeFieldHandle passed to InitializeArray.
-            if (libContext.GetRawFieldGlobalByAddress(address) is { Type: MetadataUsageType.FieldInfo } fieldUsage
-                && method.AppContext.ResolveContextForField(fieldUsage.AsField()) is { DeclaringType.DeclaringAssembly: { } fieldAssembly } fieldContext)
-                instruction.SetOperand(1, new RuntimeFieldInfoAnalysisContext(fieldContext, fieldAssembly));
+                var methodUsage = libContext.GetMethodGlobalByAddress(address);
+                if (methodUsage?.Type is MetadataUsageType.MethodDef or MetadataUsageType.MethodRef
+                    && method.AppContext.ResolveContextForMethod(methodUsage) is { DeclaringType: { } methodDeclaringType } methodContext)
+                {
+                    instruction.SetOperand(1, new RuntimeMethodInfoAnalysisContext(methodContext, methodDeclaringType.DeclaringAssembly));
+                    continue;
+                }
+
+                if (libContext.GetRawFieldGlobalByAddress(address) is { Type: MetadataUsageType.FieldInfo } fieldUsage
+                    && method.AppContext.ResolveContextForField(fieldUsage.AsField()) is { DeclaringType.DeclaringAssembly: { } fieldAssembly } fieldContext)
+                    instruction.SetOperand(1, new RuntimeFieldInfoAnalysisContext(fieldContext, fieldAssembly));
+            }
         }
     }
 
-    private static HashSet<LocalVariable> CollectNumericUseLocals(List<Instruction> instructions)
+    private static HashSet<LocalVariable> CollectNumericUseLocals(List<Block> blocks)
     {
         var numeric = new HashSet<LocalVariable>();
-        foreach (var instruction in instructions)
+        foreach (var block in blocks)
         {
-            if (instruction.OpCode is not (OpCode.Add or OpCode.Subtract or OpCode.Multiply or OpCode.Divide
-                or OpCode.Modulo or OpCode.ShiftLeft or OpCode.ShiftRight or OpCode.And or OpCode.Or
-                or OpCode.Xor or OpCode.Negate))
-                continue;
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction.OpCode is not (OpCode.Add or OpCode.Subtract or OpCode.Multiply or OpCode.Divide
+                    or OpCode.Modulo or OpCode.ShiftLeft or OpCode.ShiftRight or OpCode.And or OpCode.Or
+                    or OpCode.Xor or OpCode.Negate))
+                    continue;
 
-            foreach (var source in instruction.Sources)
-                if (source is LocalVariable local)
-                    numeric.Add(local);
+                for (var i = 1; i < instruction.Operands.Count; i++)
+                    if (instruction.Operands[i] is LocalVariable local)
+                        numeric.Add(local);
+            }
         }
 
         if (numeric.Count == 0)
@@ -137,16 +140,19 @@ public static class MetadataResolver
         while (changed)
         {
             changed = false;
-            foreach (var instruction in instructions)
+            foreach (var block in blocks)
             {
-                if (instruction.OpCode is not (OpCode.Move or OpCode.Phi)
-                    || instruction.Destination is not LocalVariable dst
-                    || !numeric.Contains(dst))
-                    continue;
+                foreach (var instruction in block.Instructions)
+                {
+                    if (instruction.OpCode is not (OpCode.Move or OpCode.Phi)
+                        || instruction.Destination is not LocalVariable dst
+                        || !numeric.Contains(dst))
+                        continue;
 
-                foreach (var source in instruction.Sources)
-                    if (source is LocalVariable src)
-                        changed |= numeric.Add(src);
+                    for (var i = 1; i < instruction.Operands.Count; i++)
+                        if (instruction.Operands[i] is LocalVariable src)
+                            changed |= numeric.Add(src);
+                }
             }
         }
 
@@ -157,36 +163,41 @@ public static class MetadataResolver
     {
         var changed = false;
 
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        foreach (var block in method.ControlFlowGraph!.Blocks)
+            changed |= ResolveFieldOffsets(method, block.Instructions);
+
+        return changed;
+    }
+
+    internal static bool ResolveFieldOffsets(MethodAnalysisContext method, List<Instruction> instructions)
+    {
+        var changed = false;
+
+        for (var ii = 0; ii < instructions.Count; ii++)
         {
-            for (var i = 0; i < instruction.Operands.Count; i++)
+            var instruction = instructions[ii];
+            var operands = instruction.Operands;
+            for (var i = 0; i < operands.Count; i++)
             {
-                var operand = instruction.Operands[i];
-
-                if (operand is not MemoryOperand memory)
+                if (operands[i] is not MemoryOperand { Index: null, Scale: 0, Base: LocalVariable { Type: { } localType } local } memory)
                     continue;
 
-                // Has to be [base (local) + addend (field offset)]
-                if (memory.Index != null || memory.Scale != 0)
-                    continue;
-
-                if (memory.Base is not LocalVariable local || local?.Type == null)
-                    continue;
-
-                var baseType = local.Type is ByRefTypeAnalysisContext { ElementType: { IsValueType: true } referent }
+                var baseType = localType is ByRefTypeAnalysisContext { ElementType: { IsValueType: true } referent }
                     ? referent
-                    : local.Type;
+                    : localType;
 
-                // check if static field access
                 var staticOwner = (baseType as StaticFieldStorageTypeAnalysisContext)?.OwnerType;
+                if (staticOwner == null && baseType is RuntimeClassTypeAnalysisContext or RgctxTableTypeAnalysisContext
+                    or MethodRgctxTableTypeAnalysisContext or RuntimeMethodInfoAnalysisContext or RuntimeFieldInfoAnalysisContext
+                    or SzArrayTypeAnalysisContext or ByRefTypeAnalysisContext)
+                    continue;
+
                 var owner = staticOwner ?? baseType;
                 var genericOwner = owner as GenericInstanceTypeAnalysisContext;
 
-                FieldAnalysisContext? field;
+                var field = (FieldAnalysisContext?)null;
                 if (genericOwner != null && staticOwner == null)
                 {
-                    // metadata has all-0 offsets for generic definitions, so recompute layout
-                    // TODO support user-defined value types
                     if (genericOwner.GenericArguments.Any(a => a.IsValueType))
                         continue;
 
@@ -198,12 +209,11 @@ public static class MetadataResolver
                 }
                 else
                 {
-                    // an inherited field exists on the base type but sits at the same offset in the
-                    // derived layout, so the whole chain is searched
+                    var wantStatic = staticOwner != null;
                     field = null;
                     for (var candidateOwner = genericOwner?.GenericType ?? owner; candidateOwner != null && field == null; candidateOwner = candidateOwner.BaseType)
                     {
-                        if (staticOwner == null && candidateOwner is GenericInstanceTypeAnalysisContext)
+                        if (!wantStatic && candidateOwner is GenericInstanceTypeAnalysisContext)
                         {
                             field = GenericInstanceFieldLayout.FindFieldAtOffset(candidateOwner, memory.Addend);
                             if (field != null)
@@ -211,17 +221,25 @@ public static class MetadataResolver
                             continue;
                         }
 
-                        field = candidateOwner.Fields.FirstOrDefault(f => f.IsStatic == (staticOwner != null)
-                            && (f.Attributes & FieldAttributes.Literal) == 0 // consts have no storage but their metadata offset is 0, which would match
-                            && f.Offset >= 0
-                            && f.Offset == memory.Addend);
+                        var fields = candidateOwner.Fields;
+                        for (var fIdx = 0; fIdx < fields.Count; fIdx++)
+                        {
+                            var f = fields[fIdx];
+                            if (f.IsStatic == wantStatic
+                                && (f.Attributes & FieldAttributes.Literal) == 0
+                                && f.Offset >= 0
+                                && f.Offset == memory.Addend)
+                            {
+                                field = f;
+                                break;
+                            }
+                        }
                     }
                 }
 
-                if (field == null) // TODO: Support nested fields (Field1.Field2.Field3)
+                if (field == null)
                     continue;
 
-                // make sure we have a full GIT for field access. open type is bad.
                 if (genericOwner != null && staticOwner != null)
                     field = new ConcreteGenericFieldAnalysisContext(field, genericOwner);
 
@@ -319,12 +337,22 @@ public static class MetadataResolver
     {
         var changed = false;
 
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        foreach (var block in method.ControlFlowGraph!.Blocks)
+            changed |= ResolveAmbiguousCalls(method, block.Instructions);
+
+        return changed;
+    }
+
+    internal static bool ResolveAmbiguousCalls(MethodAnalysisContext method, List<Instruction> instructions)
+    {
+        var changed = false;
+
+        for (var ii = 0; ii < instructions.Count; ii++)
         {
+            var instruction = instructions[ii];
             if (!instruction.IsCall)
                 continue;
 
-            // A resolved call's target is a method/key-function name; only unresolved ones are still numeric.
             if (instruction.Operands[0] is not Immediate target)
                 continue;
 
@@ -353,15 +381,37 @@ public static class MetadataResolver
 
             for (var type = receiverType; type != null && match == null; type = BaseTypeOf(type))
             {
-                var matches = candidates.Where(c => !c.IsStatic && IsSameType(c.DeclaringType, type)).ToList();
+                var single = (MethodAnalysisContext?)null;
+                var multiple = false;
+                var singleCtor = (MethodAnalysisContext?)null;
+                var multipleCtors = false;
 
-                if (matches.Count > 1 && callerIsCtor)
-                    matches = matches.Where(c => c.Name == ".ctor").ToList();
+                for (var cIdx = 0; cIdx < candidates.Count; cIdx++)
+                {
+                    var c = candidates[cIdx];
+                    if (c.IsStatic || !IsSameType(c.DeclaringType, type))
+                        continue;
 
-                if (matches.Count > 1)
+                    if (single == null)
+                        single = c;
+                    else
+                        multiple = true;
+
+                    if (callerIsCtor && c.Name == ".ctor")
+                    {
+                        if (singleCtor == null)
+                            singleCtor = c;
+                        else
+                            multipleCtors = true;
+                    }
+                }
+
+                if (!multiple)
+                    match = single;
+                else if (callerIsCtor && singleCtor != null && !multipleCtors)
+                    match = singleCtor;
+                else
                     break;
-
-                match = matches.SingleOrDefault();
             }
 
             if (match == null)
@@ -436,7 +486,8 @@ public static class MetadataResolver
 
         var changed = false;
 
-        foreach (var instruction in cfg.Instructions)
+        foreach (var block in cfg.Blocks)
+        foreach (var instruction in block.Instructions)
         {
             if (!instruction.IsCall || instruction.Operands[0] is not Immediate callTarget)
                 continue;
@@ -508,13 +559,23 @@ public static class MetadataResolver
     {
         var changed = false;
 
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        foreach (var block in method.ControlFlowGraph!.Blocks)
+            changed |= ResolveCallsViaMethodInfo(method, block.Instructions);
+
+        return changed;
+    }
+
+    internal static bool ResolveCallsViaMethodInfo(MethodAnalysisContext method, List<Instruction> instructions)
+    {
+        var changed = false;
+
+        for (var ii = 0; ii < instructions.Count; ii++)
         {
+            var instruction = instructions[ii];
             if (!instruction.IsCall)
                 continue;
 
             if (instruction.Operands[0] is not Immediate target)
-                //Already resolved
                 continue;
 
             if (GetMethodInfoArgument(instruction) is not { RepresentedMethod: { } representedMethod })
@@ -562,22 +623,46 @@ public static class MetadataResolver
 
     public static bool ResolveVirtualCalls(MethodAnalysisContext method)
     {
+        var blocks = method.ControlFlowGraph!.Blocks;
+        var indirectCalls = new List<Instruction>();
+        var memMoves = new List<Instruction>();
+
+        for (var b = 0; b < blocks.Count; b++)
+        {
+            var instructions = blocks[b].Instructions;
+            for (var i = 0; i < instructions.Count; i++)
+            {
+                var instr = instructions[i];
+                if (instr.OpCode == OpCode.IndirectCall)
+                    indirectCalls.Add(instr);
+                else if (instr.OpCode == OpCode.Move && instr.Operands[0] is LocalVariable && instr.Operands[1] is MemoryOperand { Index: null, Scale: 0 })
+                    memMoves.Add(instr);
+            }
+        }
+
+        return indirectCalls.Count > 0 && ResolveVirtualCalls(method, indirectCalls, memMoves, null);
+    }
+
+    internal static bool ResolveVirtualCalls(MethodAnalysisContext method, List<Instruction> indirectCalls, List<Instruction> memInstructions, List<Instruction>? resolvedCallsSink)
+    {
         var pointerSize = method.AppContext.Binary.PointerSizeBytes;
         var vtableOffset = Il2CppRuntimeOffsets.ClassVTable(method.AppContext);
         var invokeDataSize = 2L * pointerSize;
         var changed = false;
 
         var loads = new Dictionary<LocalVariable, MemoryOperand>();
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        for (var i = 0; i < memInstructions.Count; i++)
         {
+            var instruction = memInstructions[i];
             if (instruction.OpCode == OpCode.Move
                 && instruction.Operands[0] is LocalVariable destination
                 && instruction.Operands[1] is MemoryOperand { Index: null, Scale: 0 } load)
                 loads[destination] = load;
         }
 
-        foreach (var instruction in method.ControlFlowGraph.Instructions)
+        for (var ii = 0; ii < indirectCalls.Count; ii++)
         {
+            var instruction = indirectCalls[ii];
             if (instruction.OpCode != OpCode.IndirectCall)
                 continue;
 
@@ -595,12 +680,11 @@ public static class MetadataResolver
 
             var assembly = resolved.DeclaringType?.DeclaringAssembly ?? method.DeclaringType?.DeclaringAssembly;
 
-            instruction.OpCode = OpCode.Call; // same operand layout as IndirectCall, and we've resolved it now
+            instruction.OpCode = OpCode.Call;
             instruction.SetOperand(0, resolved);
             resolved.AppContext.InstructionSet.CallingConventionResolver?.RemapRawArguments(instruction, resolved);
+            resolvedCallsSink?.Add(instruction);
 
-            // the MethodInfo field is also the same method, name it, for cleanliness and so it can
-            // serve as a hidden final parameter if needed
             for (var i = 1; i < instruction.Operands.Count && assembly != null; i++)
             {
                 if (SlotLoad(instruction.Operands[i]) is { } methodInfoLoad
@@ -683,28 +767,20 @@ public static class MetadataResolver
         var method = "";
         if (target == kFA.il2cpp_codegen_initialize_method || target == kFA.il2cpp_codegen_initialize_runtime_metadata)
         {
-            if (appContext.MetadataVersion < 27)
-            {
-                method = nameof(kFA.il2cpp_codegen_initialize_method);
-            }
-            else
-            {
-                method = nameof(kFA.il2cpp_codegen_initialize_runtime_metadata);
-            }
+            method = appContext.MetadataVersion < 27
+                ? nameof(kFA.il2cpp_codegen_initialize_method)
+                : nameof(kFA.il2cpp_codegen_initialize_runtime_metadata);
+        }
+        else if (!kFA.TryGetKeyFunctionName(target, out var key))
+        {
+            return;
         }
         else
         {
-            var pairs = kFA.Pairs.ToList();
-            var key = pairs.FirstOrDefault(pair => pair.Value == target).Key;
-            if (key == null)
-                return;
             method = key;
         }
 
-        if (method != "")
-        {
-            instruction.SetOperand(0, new StringLiteral(method));
-        }
+        instruction.SetOperand(0, new StringLiteral(method));
     }
 
     // Because of il2cpp fields (like cctor_finished_or_no_cctor) [local @ reg+offset] sometimes can't be resolved, but this works for now

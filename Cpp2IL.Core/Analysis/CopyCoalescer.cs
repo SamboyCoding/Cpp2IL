@@ -76,14 +76,19 @@ public static class CopyCoalescer
     {
         var copies = new List<(LocalVariable, LocalVariable, Instruction)>();
 
-        foreach (var instruction in cfg.Instructions)
+        foreach (var block in cfg.Blocks)
         {
-            if (instruction.OpCode == OpCode.Move
-                && instruction.Operands[0] is LocalVariable destination
-                && instruction.Operands[1] is LocalVariable source
-                && !ReferenceEquals(destination, source)
-                && destination.Register.Number == source.Register.Number)
-                copies.Add((destination, source, instruction));
+            var instructions = block.Instructions;
+            for (var i = 0; i < instructions.Count; i++)
+            {
+                var instruction = instructions[i];
+                if (instruction.OpCode == OpCode.Move
+                    && instruction.Operands[0] is LocalVariable destination
+                    && instruction.Operands[1] is LocalVariable source
+                    && !ReferenceEquals(destination, source)
+                    && destination.Register.Number == source.Register.Number)
+                    copies.Add((destination, source, instruction));
+            }
         }
 
         return copies;
@@ -92,30 +97,40 @@ public static class CopyCoalescer
     private static List<List<LocalVariable>> FindEscapedSlotGroups(ISILControlFlowGraph cfg)
     {
         var escapedSlotNumbers = new HashSet<int>();
-        foreach (var instruction in cfg.Instructions)
-            foreach (var operand in instruction.Operands)
-                if (operand is AddressOf { Target: LocalVariable addressed })
-                    escapedSlotNumbers.Add(addressed.Register.Number);
+        foreach (var block in cfg.Blocks)
+        {
+            var instructions = block.Instructions;
+            for (var i = 0; i < instructions.Count; i++)
+            {
+                var operands = instructions[i].Operands;
+                for (var j = 0; j < operands.Count; j++)
+                    if (operands[j] is AddressOf { Target: LocalVariable addressed })
+                        escapedSlotNumbers.Add(addressed.Register.Number);
+            }
+        }
 
         if (escapedSlotNumbers.Count == 0)
             return [];
 
         var bySlot = new Dictionary<int, List<LocalVariable>>();
         var seen = new HashSet<LocalVariable>();
+        var state = (escapedSlotNumbers, bySlot, seen);
 
-        foreach (var instruction in cfg.Instructions)
+        foreach (var block in cfg.Blocks)
         {
-            var locals = Used(instruction);
-            if (Defined(instruction) is { } defined)
-                locals = locals.Append(defined);
-
-            foreach (var local in locals)
-                if (escapedSlotNumbers.Contains(local.Register.Number) && seen.Add(local))
+            var instructions = block.Instructions;
+            for (var i = 0; i < instructions.Count; i++)
+            {
+                instructions[i].ForEachAllLocal(state, static (local, s) =>
                 {
-                    if (!bySlot.TryGetValue(local.Register.Number, out var versions))
-                        bySlot[local.Register.Number] = versions = [];
-                    versions.Add(local);
-                }
+                    if (s.escapedSlotNumbers.Contains(local.Register.Number) && s.seen.Add(local))
+                    {
+                        if (!s.bySlot.TryGetValue(local.Register.Number, out var versions))
+                            s.bySlot[local.Register.Number] = versions = [];
+                        versions.Add(local);
+                    }
+                });
+            }
         }
 
         return bySlot.Values.Where(versions => versions.Count > 1).ToList();
@@ -137,13 +152,115 @@ public static class CopyCoalescer
     }
 
     
-    // interference edges between the candidates.
-    // whatever is alive where a local is assigned has to keep its own storage, because both values are wanted at once.
-    // except: the source of a copy is exempt against its own destination, so after <c>a = b</c> the two agree, because that is, after all, the whole point.
     private static Dictionary<LocalVariable, HashSet<LocalVariable>> BuildInterference(ISILControlFlowGraph cfg, HashSet<LocalVariable> candidates)
     {
-        var liveOut = ComputeBlockLiveOut(cfg);
         var interference = new Dictionary<LocalVariable, HashSet<LocalVariable>>();
+        var blocks = cfg.Blocks;
+        var blockCount = blocks.Count;
+        if (blockCount == 0)
+            return interference;
+
+        var candidateList = new List<LocalVariable>(candidates.Count);
+        var candidateToId = new Dictionary<LocalVariable, int>(candidates.Count);
+        foreach (var c in candidates)
+        {
+            candidateToId[c] = candidateList.Count;
+            candidateList.Add(c);
+        }
+
+        var wordCount = (candidateList.Count + 63) >> 6;
+        var blockToIndex = new Dictionary<Block, int>(blockCount);
+        for (var i = 0; i < blockCount; i++)
+            blockToIndex[blocks[i]] = i;
+
+        var gen = new ulong[blockCount][];
+        var kill = new ulong[blockCount][];
+        var liveIn = new ulong[blockCount][];
+        var liveOut = new ulong[blockCount][];
+
+        for (var b = 0; b < blockCount; b++)
+        {
+            var g = new ulong[wordCount];
+            var k = new ulong[wordCount];
+            gen[b] = g;
+            kill[b] = k;
+            liveIn[b] = new ulong[wordCount];
+            liveOut[b] = new ulong[wordCount];
+
+            var instructions = blocks[b].Instructions;
+            var gkState = (candidateToId, g, k);
+            for (var i = instructions.Count - 1; i >= 0; i--)
+            {
+                var instr = instructions[i];
+                if (instr.Destination is LocalVariable def && candidateToId.TryGetValue(def, out var defId))
+                {
+                    var w = defId >> 6;
+                    var bit = 1UL << (defId & 63);
+                    g[w] &= ~bit;
+                    k[w] |= bit;
+                }
+
+                instr.ForEachReadLocal(gkState, static (local, s) =>
+                {
+                    if (!s.candidateToId.TryGetValue(local, out var id))
+                        return;
+                    s.g[id >> 6] |= 1UL << (id & 63);
+                });
+            }
+        }
+
+        var worklist = new Stack<int>(blockCount);
+        var inWorklist = new bool[blockCount];
+        for (var b = 0; b < blockCount; b++)
+        {
+            worklist.Push(b);
+            inWorklist[b] = true;
+        }
+
+        while (worklist.Count > 0)
+        {
+            var b = worklist.Pop();
+            inWorklist[b] = false;
+
+            var outBits = liveOut[b];
+            System.Array.Clear(outBits, 0, wordCount);
+            var succs = blocks[b].Successors;
+            for (var s = 0; s < succs.Count; s++)
+            {
+                if (!blockToIndex.TryGetValue(succs[s], out var succIdx))
+                    continue;
+                var succIn = liveIn[succIdx];
+                for (var w = 0; w < wordCount; w++)
+                    outBits[w] |= succIn[w];
+            }
+
+            var inBits = liveIn[b];
+            var g = gen[b];
+            var k = kill[b];
+            var inChanged = false;
+            for (var w = 0; w < wordCount; w++)
+            {
+                var next = g[w] | (outBits[w] & ~k[w]);
+                if (next != inBits[w])
+                {
+                    inBits[w] = next;
+                    inChanged = true;
+                }
+            }
+
+            if (inChanged)
+            {
+                var preds = blocks[b].Predecessors;
+                for (var p = 0; p < preds.Count; p++)
+                {
+                    if (blockToIndex.TryGetValue(preds[p], out var predIdx) && !inWorklist[predIdx])
+                    {
+                        inWorklist[predIdx] = true;
+                        worklist.Push(predIdx);
+                    }
+                }
+            }
+        }
 
         void Connect(LocalVariable a, LocalVariable b)
         {
@@ -159,84 +276,65 @@ public static class CopyCoalescer
             otherEdges.Add(a);
         }
 
-        foreach (var block in cfg.Blocks)
+        var live = new ulong[wordCount];
+        var liveState = (candidateToId, live);
+
+        for (var b = 0; b < blockCount; b++)
         {
-            var live = new HashSet<LocalVariable>(liveOut[block]);
+            System.Array.Copy(liveOut[b], live, wordCount);
+            var instructions = blocks[b].Instructions;
 
-            for (var i = block.Instructions.Count - 1; i >= 0; i--)
+            for (var i = instructions.Count - 1; i >= 0; i--)
             {
-                var instruction = block.Instructions[i];
-                var defined = Defined(instruction);
+                var instruction = instructions[i];
+                var defined = instruction.Destination as LocalVariable;
 
-                if (defined != null && candidates.Contains(defined))
+                if (defined != null && candidateToId.TryGetValue(defined, out var defId))
                 {
                     var copySource = instruction.OpCode == OpCode.Move ? instruction.Operands[1] as LocalVariable : null;
+                    var copySourceId = copySource != null && candidateToId.TryGetValue(copySource, out var cId) ? cId : -1;
 
-                    foreach (var other in live)
-                        if (candidates.Contains(other) && !ReferenceEquals(other, copySource))
-                            Connect(defined, other);
+                    for (var w = 0; w < wordCount; w++)
+                    {
+                        var bits = live[w];
+                        while (bits != 0)
+                        {
+                            var tz = TrailingZeroCount(bits);
+                            var otherId = (w << 6) + tz;
+                            if (otherId != defId && otherId != copySourceId)
+                                Connect(defined, candidateList[otherId]);
+                            bits &= bits - 1;
+                        }
+                    }
+
+                    live[defId >> 6] &= ~(1UL << (defId & 63));
                 }
 
-                if (defined != null)
-                    live.Remove(defined);
-
-                foreach (var used in Used(instruction))
-                    live.Add(used);
+                instruction.ForEachReadLocal(liveState, static (local, s) =>
+                {
+                    if (s.candidateToId.TryGetValue(local, out var id))
+                        s.live[id >> 6] |= 1UL << (id & 63);
+                });
             }
         }
 
         return interference;
     }
 
-    private static Dictionary<Block, HashSet<LocalVariable>> ComputeBlockLiveOut(ISILControlFlowGraph cfg)
+    private static int TrailingZeroCount(ulong value)
     {
-        var liveIn = new Dictionary<Block, HashSet<LocalVariable>>();
-        var liveOut = new Dictionary<Block, HashSet<LocalVariable>>();
-
-        foreach (var block in cfg.Blocks)
+#if NET5_0_OR_GREATER
+        return System.Numerics.BitOperations.TrailingZeroCount(value);
+#else
+        var count = 0;
+        while ((value & 1UL) == 0)
         {
-            liveIn[block] = [];
-            liveOut[block] = [];
+            value >>= 1;
+            count++;
         }
-
-        var remaining = new Stack<Block>(cfg.Blocks);
-
-        while (remaining.Count > 0)
-        {
-            var block = remaining.Pop();
-
-            var outSet = new HashSet<LocalVariable>();
-            foreach (var successor in block.Successors)
-                outSet.UnionWith(liveIn[successor]);
-
-            var inSet = new HashSet<LocalVariable>(outSet);
-            for (var i = block.Instructions.Count - 1; i >= 0; i--)
-            {
-                var instruction = block.Instructions[i];
-
-                if (Defined(instruction) is { } defined)
-                    inSet.Remove(defined);
-
-                foreach (var used in Used(instruction))
-                    inSet.Add(used);
-            }
-
-            if (!outSet.SetEquals(liveOut[block]) || !inSet.SetEquals(liveIn[block]))
-            {
-                liveOut[block] = outSet;
-                liveIn[block] = inSet;
-                
-                foreach (var predecessor in block.Predecessors)
-                    remaining.Push(predecessor);
-            }
-        }
-
-        return liveOut;
+        return count;
+#endif
     }
-
-    private static LocalVariable? Defined(Instruction instruction) => instruction.Destination as LocalVariable;
-
-    private static IEnumerable<LocalVariable> Used(Instruction instruction) => instruction.EnumerateReadLocals();
 
     private static void Rewrite(ISILControlFlowGraph cfg, DisjointSet groups)
     {
@@ -300,7 +398,7 @@ public static class CopyCoalescer
     {
         private readonly Dictionary<LocalVariable, LocalVariable> _parent = locals.ToDictionary(l => l, l => l);
         private readonly Dictionary<LocalVariable, List<LocalVariable>> _members = locals.ToDictionary(l => l, l => new List<LocalVariable> { l });
-        private readonly HashSet<LocalVariable> _hasParameter = locals.Where(l => IsParameter(l, parameterLocals)).ToHashSet();
+        private readonly HashSet<LocalVariable> _hasParameter = new(locals.Where(l => IsParameter(l, parameterLocals)));
 
         private static bool IsParameter(LocalVariable local, HashSet<LocalVariable> parameterLocals) =>
             local.IsThis || local.IsMethodInfo || local.ParameterIndex >= 0 || parameterLocals.Contains(local);

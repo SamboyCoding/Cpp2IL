@@ -13,7 +13,8 @@ public static class ConstantFolder
     {
         var changed = false;
 
-        foreach (var instruction in cfg.Instructions)
+        foreach (var block in cfg.Blocks)
+        foreach (var instruction in block.Instructions)
             changed |= TryFold(instruction);
 
         return changed;

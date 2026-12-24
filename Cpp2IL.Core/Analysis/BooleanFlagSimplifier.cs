@@ -9,7 +9,8 @@ public static class BooleanFlagSimplifier
     {
         var booleanType = method.AppContext.SystemTypes.SystemBooleanType;
 
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        foreach (var block in method.ControlFlowGraph!.Blocks)
+        foreach (var instruction in block.Instructions)
         {
             if (instruction.OpCode is not (OpCode.CheckEqual or OpCode.CheckNotEqual) || instruction.Operands.Count < 3)
                 continue;
