@@ -5,14 +5,15 @@ using Cpp2IL.Core.Model.Contexts;
 
 namespace Cpp2IL.Core.Analysis;
 
-// Points branches whose condition folded to a constant at the block they actually reach.
 public static class ConstantBranchFolder
 {
-    public static void Run(MethodAnalysisContext method)
-    {
-        var graph = method.ControlFlowGraph!;
+    public static void Run(MethodAnalysisContext method) => Run(method.ControlFlowGraph!);
 
-        foreach (var block in graph.Blocks)
+    public static bool Run(ISILControlFlowGraph graph)
+    {
+        var changed = false;
+
+        foreach (var block in graph.Blocks.ToList())
         {
             if (block.Instructions.Count == 0)
                 continue;
@@ -25,16 +26,24 @@ public static class ConstantBranchFolder
             if (ResolveTarget(branch, graph) is not { } taken)
                 continue;
 
-            var destination = condition.Value != 0
-                ? taken
-                : block.Successors.FirstOrDefault(s => s != taken && s != graph.ExitBlock);
-
-            if (destination == null)
-                continue;
+            var fallthrough = block.Successors.FirstOrDefault(s => s != taken && s != graph.ExitBlock) ?? taken;
+            var destination = condition.Value != 0 ? taken : fallthrough;
+            var dead = condition.Value != 0 ? fallthrough : taken;
 
             branch.OpCode = OpCode.Jump;
             branch.SetOperands(destination);
+
+            if (dead != destination)
+                graph.RemoveEdge(block, dead);
+
+            block.CalculateBlockType();
+            changed = true;
         }
+
+        if (changed)
+            graph.RemoveUnreachableBlocks();
+
+        return changed;
     }
 
     private static Block? ResolveTarget(Instruction branch, ISILControlFlowGraph graph) => branch.Operands[0] switch

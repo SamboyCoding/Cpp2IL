@@ -196,20 +196,24 @@ public static class InterfaceDispatchRecovery
         var callingConventions = resolved.AppContext.InstructionSet.CallingConventionResolver;
         var isTailCall = dispatch.OpCode == OpCode.IndirectJump;
 
-        // an IndirectJump's return register operand is a stale use rather than a return slot, so rebuild from scratch
         if (isTailCall)
         {
             var operands = new List<IOperand> { resolved };
 
             if (!resolved.IsVoid)
-                operands.Add(new LocalVariable("interfaceTailCallResult", callingConventions?.ReturnRegister(resolved) ?? new Register(null, "rax")));
+            {
+                var tailResult = new LocalVariable("interfaceTailCallResult", callingConventions?.ReturnRegister(resolved) ?? new Register(null, "rax"));
+                method.Locals.Add(tailResult);
+                operands.Add(tailResult);
+            }
 
-            operands.AddRange(dispatch.Operands.Skip(2));
+            if (dispatch.Operands.Count > 2)
+                operands.AddRange(dispatch.Operands.Skip(2));
             dispatch.SetOperands(operands);
         }
         else
         {
-            if (resolved.IsVoid)
+            if (resolved.IsVoid && dispatch.Operands.Count > 1)
                 dispatch.RemoveOperandAt(1);
 
             dispatch.SetOperand(0, resolved);
@@ -274,12 +278,11 @@ public static class InterfaceDispatchRecovery
         }
 
         foreach (var successor in head.Successors)
-            successor.Predecessors.Remove(head);
+            ISILControlFlowGraph.DetachPredecessor(successor, head);
         head.Successors.Clear();
         head.Successors.Add(merge);
 
-        var terminator = head.Instructions[^1];
-        if (terminator.OpCode is OpCode.Jump or OpCode.ConditionalJump)
+        if (head.Instructions.Count > 0 && head.Instructions[^1] is { OpCode: OpCode.Jump or OpCode.ConditionalJump } terminator)
         {
             terminator.OpCode = OpCode.Jump;
             terminator.SetOperands(merge);
@@ -289,8 +292,10 @@ public static class InterfaceDispatchRecovery
 
         head.CalculateBlockType();
 
-        merge.Predecessors.RemoveAll(region.Contains);
-        merge.Predecessors.Add(head);
+        foreach (var regionPred in merge.Predecessors.Where(region.Contains).ToList())
+            ISILControlFlowGraph.DetachPredecessor(merge, regionPred);
+        if (!merge.Predecessors.Contains(head))
+            merge.Predecessors.Add(head);
 
         foreach (var block in region)
         {

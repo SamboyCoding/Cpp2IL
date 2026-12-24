@@ -37,8 +37,7 @@ public static class InjectedCheckRemover
             terminator.OpCode = OpCode.Nop;
             terminator.SetOperands();
 
-            block.Successors.Remove(target);
-            target.Predecessors.Remove(block);
+            cfg.RemoveEdge(block, target);
             block.CalculateBlockType();
             removedAny = true;
         }

@@ -161,17 +161,15 @@ public static class LocalVariables
     public static void RemoveUnused(MethodAnalysisContext method)
     {
         var cfg = method.ControlFlowGraph!;
-        cfg.BuildUseDefLists();
-
         var usedLocals = new HashSet<LocalVariable>();
 
         foreach (var block in cfg.Blocks)
         {
-            foreach (var usedVar in block.Use.OfType<LocalVariable>())
-                usedLocals.Add(usedVar);
-
-            foreach (var definedVar in block.Def.OfType<LocalVariable>())
-                usedLocals.Add(definedVar);
+            foreach (var instruction in block.Instructions)
+            {
+                foreach (var local in instruction.EnumerateAllLocals())
+                    usedLocals.Add(local);
+            }
         }
 
         method.Locals.RemoveAll(x => !usedLocals.Contains(x));

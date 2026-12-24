@@ -91,7 +91,7 @@ public class Instruction : IOperand
                 or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate
                 or OpCode.CheckEqual or OpCode.CheckGreater or OpCode.CheckLess
                 or OpCode.CheckNotEqual or OpCode.CheckGreaterOrEqual or OpCode.CheckLessOrEqual
-                or OpCode.Newobj or OpCode.Box
+                or OpCode.Newobj or OpCode.NewArr or OpCode.Box
                 when _operands.Count > 0 && !IsConstantValue(_operands[0]) => 0,
 
             OpCode.Call or OpCode.IndirectCall
@@ -132,6 +132,7 @@ public class Instruction : IOperand
             case OpCode.CheckGreaterOrEqual:
             case OpCode.CheckLessOrEqual:
             case OpCode.Newobj:
+            case OpCode.NewArr:
             case OpCode.Box:
                 if (newDestination != null)
                     SetOperand(0, newDestination);
@@ -170,11 +171,13 @@ public class Instruction : IOperand
         var sources = OpCode switch
         {
             OpCode.Move or OpCode.ConditionalJump
-                or OpCode.ShiftStack or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate
+                or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate
                 or OpCode.Newobj
                 => [_operands[1]],
 
-            OpCode.Box => [_operands[2]],
+            OpCode.ShiftStack or OpCode.Throw when _operands.Count > 0 => [_operands[0]],
+
+            OpCode.Box or OpCode.NewArr => [_operands[2]],
 
             OpCode.Add or OpCode.Subtract or OpCode.Multiply
                 or OpCode.Divide or OpCode.Modulo or OpCode.ShiftLeft or OpCode.ShiftRight
@@ -238,6 +241,61 @@ public class Instruction : IOperand
             Block block => $"@b{block.ID}",
             _ => operand.ToString()!
         };
+    }
+
+    public IEnumerable<LocalVariable> EnumerateReadLocals(bool includeStaticFieldLocals = true)
+    {
+        var destIndex = Destination is LocalVariable ? DestinationOperandIndex : -1;
+
+        for (var i = 0; i < _operands.Count; i++)
+        {
+            if (i == destIndex)
+                continue;
+
+            foreach (var local in EnumerateOperandLocals(_operands[i], includeStaticFieldLocals))
+                yield return local;
+        }
+    }
+
+    public IEnumerable<LocalVariable> EnumerateAllLocals(bool includeStaticFieldLocals = true)
+    {
+        foreach (var operand in _operands)
+        {
+            foreach (var local in EnumerateOperandLocals(operand, includeStaticFieldLocals))
+                yield return local;
+        }
+    }
+
+    public static IEnumerable<LocalVariable> EnumerateOperandLocals(IOperand operand, bool includeStaticFieldLocals = true)
+    {
+        switch (operand)
+        {
+            case LocalVariable local:
+                yield return local;
+                break;
+            case MemoryOperand memory:
+                if (memory.Base is LocalVariable baseLocal)
+                    yield return baseLocal;
+                if (memory.Index is LocalVariable indexLocal)
+                    yield return indexLocal;
+                break;
+            case FieldReference field when includeStaticFieldLocals || !field.Field.IsStatic:
+                if (field.Local != null)
+                    yield return field.Local;
+                break;
+            case ArrayAccess access:
+                yield return access.Array;
+                if (access.Index is LocalVariable arrayIndexLocal)
+                    yield return arrayIndexLocal;
+                break;
+            case ArrayLength length:
+                yield return length.Array;
+                break;
+            case AddressOf { Target: { } target }:
+                foreach (var nested in EnumerateOperandLocals(target, includeStaticFieldLocals))
+                    yield return nested;
+                break;
+        }
     }
 
     public static bool IsConstantValue(IOperand operand) =>

@@ -275,4 +275,73 @@ public class AnalysisBugFixTests
         Assert.That(load.Operands[1], Is.TypeOf<Register>());
         Assert.That(((Register)load.Operands[1]).Name, Is.EqualTo("stack_-10"));
     }
+
+    [Test]
+    public void ConstantBranchFolder_UpdatesEdgesAndPrunesDeadBranchAndPhis()
+    {
+        var xLive = new LocalVariable("xLive", new Register(1, "x", 1));
+        var xDead = new LocalVariable("xDead", new Register(1, "x", 2));
+        var xPhi = new LocalVariable("xPhi", new Register(1, "x", 3));
+
+        var instructions = new List<Instruction>
+        {
+            new(0, OpCode.ConditionalJump, Imm(3), Imm(1)), // always taken
+            new(1, OpCode.Move, xDead, Imm(99)),            // unreachable
+            new(2, OpCode.Jump, Imm(5)),
+            new(3, OpCode.Move, xLive, Imm(7)),             // taken
+            new(4, OpCode.Jump, Imm(5)),
+            new(5, OpCode.Return, xPhi),                    // join
+        };
+        ResolveJumps(instructions);
+
+        var cfg = new ISILControlFlowGraph(instructions);
+        var branch = cfg.Blocks.First(b => b.Instructions.Any(i => i.OpCode == OpCode.ConditionalJump));
+        var deadBlock = cfg.Blocks.First(b => b.Instructions.Any(i => ReferenceEquals(i.Destination, xDead)));
+        var liveBlock = cfg.Blocks.First(b => b.Instructions.Any(i => ReferenceEquals(i.Destination, xLive)));
+        var join = cfg.Blocks.First(b => b.Instructions.Any(i => i.OpCode == OpCode.Return));
+
+        var phiOps = new List<IOperand> { xPhi };
+        foreach (var pred in join.Predecessors)
+            phiOps.Add(pred == liveBlock ? xLive : xDead);
+        var phi = new Instruction(-1, OpCode.Phi, phiOps);
+        join.Instructions.Insert(0, phi);
+
+        Assert.That(ConstantBranchFolder.Run(cfg), Is.True);
+        Assert.That(branch.BlockType, Is.EqualTo(BlockType.OneWay));
+        Assert.That(branch.Successors, Is.EqualTo(new[] { liveBlock }));
+        Assert.That(cfg.Blocks, Does.Not.Contain(deadBlock));
+        Assert.That(join.Predecessors, Is.EqualTo(new[] { liveBlock }));
+        Assert.That(phi.Operands.Count, Is.EqualTo(2));
+        Assert.That(phi.Operands[1], Is.SameAs(xLive));
+    }
+
+    [Test]
+    public void InstructionMetadata_HandlesNewArrThrowShiftStackAndRemoveUnusedPreservesNestedLocals()
+    {
+        var arr = new LocalVariable("arr", new Register(1, "rax"));
+        var len = new LocalVariable("len", new Register(2, "rdx"));
+        var ex = new LocalVariable("ex", new Register(3, "rcx"));
+        var idx = new LocalVariable("idx", new Register(4, "r8"));
+        var unused = new LocalVariable("unused", new Register(5, "r9"));
+
+        var newArr = new Instruction(0, OpCode.NewArr, arr, Str("int[]"), len);
+        var throwInstr = new Instruction(1, OpCode.Throw, ex);
+        var shift = new Instruction(2, OpCode.ShiftStack, Imm(-16));
+        var store = new Instruction(3, OpCode.Move, new ArrayAccess(arr, idx), Imm(1));
+
+        Assert.That(newArr.Destination, Is.SameAs(arr));
+        Assert.That(newArr.Sources, Does.Contain(len));
+        Assert.That(throwInstr.Sources, Does.Contain(ex));
+        Assert.DoesNotThrow(() => _ = shift.Sources);
+
+        var cfg = new ISILControlFlowGraph([newArr, store, throwInstr]);
+        var method = CreateMethod(cfg, arr, len, ex, idx, unused);
+        LocalVariables.RemoveUnused(method);
+
+        Assert.That(method.Locals, Does.Contain(arr));
+        Assert.That(method.Locals, Does.Contain(len));
+        Assert.That(method.Locals, Does.Contain(ex));
+        Assert.That(method.Locals, Does.Contain(idx));
+        Assert.That(method.Locals, Does.Not.Contain(unused));
+    }
 }

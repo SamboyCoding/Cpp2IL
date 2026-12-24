@@ -84,46 +84,58 @@ public class ISILControlFlowGraph
         return false;
     }
 
+    public void RemoveEdge(Block from, Block to)
+    {
+        from.Successors.Remove(to);
+        DetachPredecessor(to, from);
+    }
+
+    public static void DetachPredecessor(Block successor, Block predecessor)
+    {
+        for (var i = successor.Predecessors.Count - 1; i >= 0; i--)
+        {
+            if (successor.Predecessors[i] != predecessor)
+                continue;
+
+            foreach (var phi in successor.Instructions)
+            {
+                if (phi.OpCode == OpCode.Phi && 1 + i < phi.Operands.Count)
+                    phi.RemoveOperandAt(1 + i);
+            }
+
+            successor.Predecessors.RemoveAt(i);
+        }
+    }
+
     public void RemoveUnreachableBlocks()
     {
         if (Blocks.Count == 0)
             return;
 
-        // Get blocks reachable from entry
-        var reachable = new List<Block>();
-        var visited = new List<Block> { EntryBlock };
-        reachable.Add(EntryBlock);
+        var visited = new HashSet<Block> { EntryBlock };
+        var queue = new Queue<Block>();
+        queue.Enqueue(EntryBlock);
 
-        var total = 0;
-        while (total < reachable.Count)
+        while (queue.Count > 0)
         {
-            var block = reachable[total];
-            total++;
+            var block = queue.Dequeue();
 
             foreach (var successor in block.Successors)
             {
-                if (visited.Contains(successor))
-                    continue;
-                visited.Add(successor);
-                reachable.Add(successor);
+                if (visited.Add(successor))
+                    queue.Enqueue(successor);
             }
         }
 
-        // Get unreachable blocks
-        var unreachable = Blocks.Where(block => !visited.Remove(block)).ToList();
+        var unreachable = Blocks.Where(block => !visited.Contains(block)).ToList();
 
-        // Remove those
         foreach (var block in unreachable)
         {
-            // Don't remove entry or exit
             if (block == EntryBlock || block == ExitBlock)
                 continue;
 
-            // Fully detach the block so no remaining block keeps a dangling reference to it.
-            // (A reachable block can have an unreachable predecessor; leaving that reference
-            // behind makes later passes such as dominator computation throw.)
             foreach (var successor in block.Successors)
-                successor.Predecessors.Remove(block);
+                DetachPredecessor(successor, block);
             foreach (var predecessor in block.Predecessors)
                 predecessor.Successors.Remove(block);
 
