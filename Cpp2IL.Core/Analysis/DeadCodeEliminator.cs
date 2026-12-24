@@ -66,20 +66,18 @@ public static class DeadCodeEliminator
         return counts;
     }
 
-    /// <summary>
-    /// Every local read by the instruction. The single write position - a plain local destination -
-    /// is excluded. Memory and field operands always contribute their address/object locals as
-    /// reads, even when they are the destination of a store.
-    /// </summary>
     private static IEnumerable<LocalVariable> UsedLocals(Instruction instruction)
     {
-        var destination = instruction.Destination as LocalVariable;
+        var destIndex = instruction.Destination is LocalVariable ? instruction.DestinationOperandIndex : -1;
 
-        foreach (var operand in instruction.Operands)
+        for (var i = 0; i < instruction.Operands.Count; i++)
         {
-            switch (operand)
+            if (i == destIndex)
+                continue;
+
+            switch (instruction.Operands[i])
             {
-                case LocalVariable local when !ReferenceEquals(local, destination):
+                case LocalVariable local:
                     yield return local;
                     break;
                 case MemoryOperand memory:
@@ -88,12 +86,9 @@ public static class DeadCodeEliminator
                     if (memory.Index is LocalVariable indexLocal)
                         yield return indexLocal;
                     break;
-                // A static field access doesn't read the storage pointer it was resolved from, so that
-                // pointer (and the class load feeding it) is free to die.
                 case FieldReference { Field.IsStatic: false, Local: { } fieldLocal }:
                     yield return fieldLocal;
                     break;
-                // Handing out a slot's address is a read of it as far as we can tell, whatever the callee then does with it.
                 case AddressOf { Target: LocalVariable addressed }:
                     yield return addressed;
                     break;
@@ -131,7 +126,7 @@ public static class DeadCodeEliminator
                 or OpCode.Add or OpCode.Subtract or OpCode.Multiply or OpCode.Divide or OpCode.Modulo
                 or OpCode.ShiftLeft or OpCode.ShiftRight
                 or OpCode.And or OpCode.Or or OpCode.Xor
-                or OpCode.Not or OpCode.Negate=> true,
+                or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate => true,
             >= OpCode.CheckEqual and <= OpCode.CheckLessOrEqual => true,
             _ => false
         };

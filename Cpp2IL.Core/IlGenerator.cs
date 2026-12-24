@@ -577,18 +577,19 @@ public static class IlGenerator
                 break;
 
             case OpCode.Not:
+            case OpCode.BitwiseNot:
             case OpCode.Negate:
                 LoadOperand(instruction.Operands[1], method, locals, writeLine);
 
                 if (instruction.OpCode == OpCode.Negate)
                     instructions.Add(CilOpCodes.Neg);
-                else if (IsBoolean(instruction.Operands[1], context))
+                else if (instruction.OpCode == OpCode.BitwiseNot)
+                    instructions.Add(CilOpCodes.Not);
+                else
                 {
                     instructions.Add(CilOpCodes.Ldc_I4_0);
                     instructions.Add(CilOpCodes.Ceq);
                 }
-                else
-                    instructions.Add(CilOpCodes.Not);
 
                 StoreToOperand(instruction.Operands[0], method, locals, writeLine);
                 break;
@@ -929,7 +930,9 @@ public static class IlGenerator
             return;
         }
 
-        var parameter = method.Parameters.FirstOrDefault(p => p.Name == local.Name);
+        var parameter = local.ParameterIndex >= 0 && local.ParameterIndex < method.Parameters.Count
+            ? method.Parameters[local.ParameterIndex]
+            : method.Parameters.FirstOrDefault(p => p.Name == local.Name);
 
         if (parameter != null)
             instructions.Add(CilOpCodes.Ldarg, parameter);

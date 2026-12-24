@@ -68,6 +68,13 @@ public static class ArrayRecovery
                     continue;
 
                 var stores = new List<(Block Block, Instruction Instruction)>();
+                var capturedLocals = new HashSet<LocalVariable>();
+                var capturedMemory = false;
+                if (allocation.Operands[2] is LocalVariable lenLocal)
+                    capturedLocals.Add(lenLocal);
+                else if (allocation.Operands[2] is FieldReference or MemoryOperand or ArrayAccess or ArrayLength)
+                    capturedMemory = true;
+
                 var current = block;
                 var index = current.Instructions.IndexOf(allocation) + 1;
 
@@ -89,12 +96,25 @@ public static class ArrayRecovery
                     if (IsElementStore(instruction, array))
                     {
                         stores.Add((current, instruction));
+                        var storedValue = instruction.Operands[1];
+                        if (storedValue is FieldReference or MemoryOperand or ArrayAccess or ArrayLength)
+                            capturedMemory = true;
+                        foreach (var used in OperandLocals(storedValue))
+                            capturedLocals.Add(used);
                         index++;
                         continue;
                     }
 
                     if (!ReadsArray(instruction, array))
                     {
+                        // hoisting past a write to length, array, or any already captured value would change semantics
+                        if (instruction.Destination is LocalVariable written
+                            && (ReferenceEquals(written, array) || capturedLocals.Contains(written)))
+                            break;
+
+                        if (capturedMemory && MayMutateMemory(instruction))
+                            break;
+
                         index++;
                         continue;
                     }
@@ -153,11 +173,20 @@ public static class ArrayRecovery
         return false;
     }
 
+    private static bool MayMutateMemory(Instruction instruction) =>
+        instruction.OpCode is OpCode.Call or OpCode.CallVoid or OpCode.IndirectCall or OpCode.IndirectJump
+        || (instruction.OpCode == OpCode.Move && instruction.Operands.Count > 0 && instruction.Operands[0] is FieldReference or MemoryOperand or ArrayAccess)
+        || instruction.Operands.Any(o => o is AddressOf);
+
     private static void RecoverAllocation(Instruction instruction)
     {
         // Call "SzArrayNew", result, typeof(T[]), length, ...
-        if (!instruction.IsCall || instruction.Operands is not [StringLiteral { Value: var name }, LocalVariable result, TypeAnalysisContext type, { } length, ..]
+        if (!instruction.IsCall || instruction.Operands is not [StringLiteral { Value: var name }, LocalVariable result, TypeAnalysisContext rawType, { } length, ..]
             || !ArrayNewFunctions.Contains(name))
+            return;
+
+        var type = rawType is RuntimeClassTypeAnalysisContext rc ? rc.RepresentedType : rawType;
+        if (type is not SzArrayTypeAnalysisContext)
             return;
 
         instruction.OpCode = OpCode.NewArr;
@@ -228,12 +257,17 @@ public static class ArrayRecovery
             if (definitions.TryGetValue(destination, out var single) && single == null)
                 continue;
 
-            if (!uses.TryGetValue(destination, out var destinationUses) || destinationUses.Count == 0
-                || !destinationUses.All(u => u.Instruction.IsCall || IsMemoryBase(u.Instruction.Operands[u.OperandIndex], destination)))
+            if (!uses.TryGetValue(destination, out var destinationUses) || destinationUses.Count == 0)
                 continue;
 
-            if (MatchElementAddress(instruction.Operands[1], pointerSize, definitions) is { } address)
-                instruction.SetOperand(1, address);
+            if (MatchElementAddress(instruction.Operands[1], pointerSize, definitions) is not { Target: ArrayAccess { Array.Type: SzArrayTypeAnalysisContext { ElementType: var elemType } } } address)
+                continue;
+
+            // guard against rewriting a real load of field 0 of a struct element into &arr[i]
+            if (!destinationUses.All(u => ExpectsElementAddress(u.Instruction, u.OperandIndex, destination, elemType)))
+                continue;
+
+            instruction.SetOperand(1, address);
         }
     }
 
@@ -254,6 +288,26 @@ public static class ArrayRecovery
         return StructElementIndex(memory, array, elementSize, pointerSize, definitions) is { } index
             ? new AddressOf(new ArrayAccess(array, index))
             : null;
+    }
+
+    private static bool ExpectsElementAddress(Instruction instruction, int operandIndex, LocalVariable local, TypeAnalysisContext elementType)
+    {
+        if (IsMemoryBase(instruction.Operands[operandIndex], local))
+            return true;
+
+        if (!instruction.IsCall || instruction.Operands[0] is not MethodAnalysisContext called)
+            return false;
+
+        var firstArg = instruction.OpCode == OpCode.CallVoid ? 1 : 2;
+        if (!called.IsStatic && operandIndex == firstArg)
+            return ReferenceEquals(called.DeclaringType, elementType);
+
+        var paramIndex = operandIndex - firstArg - (called.IsStatic ? 0 : 1);
+        if (paramIndex < 0 || paramIndex >= called.Parameters.Count)
+            return false;
+
+        return called.Parameters[paramIndex].ParameterType is ByRefTypeAnalysisContext { ElementType: var byRefElem }
+            && ReferenceEquals(byRefElem, elementType);
     }
 
     private static bool IsMemoryBase(IOperand operand, LocalVariable local)
@@ -362,12 +416,13 @@ public static class ArrayRecovery
 
         foreach (var instruction in cfg.Instructions)
         {
+            var destIndex = instruction.Destination is LocalVariable ? instruction.DestinationOperandIndex : -1;
             for (var i = 0; i < instruction.Operands.Count; i++)
             {
-                var operand = instruction.Operands[i];
-
-                if (ReferenceEquals(operand, instruction.Destination))
+                if (i == destIndex)
                     continue;
+
+                var operand = instruction.Operands[i];
 
                 foreach (var local in OperandLocals(operand))
                 {
@@ -394,8 +449,24 @@ public static class ArrayRecovery
                 if (memory.Index is LocalVariable indexLocal)
                     yield return indexLocal;
                 break;
+            case FieldReference field:
+                yield return field.Local;
+                break;
+            case ArrayAccess access:
+                yield return access.Array;
+                if (access.Index is LocalVariable accessIndexLocal)
+                    yield return accessIndexLocal;
+                break;
+            case ArrayLength length:
+                yield return length.Array;
+                break;
             case AddressOf { Target: LocalVariable addressed }:
                 yield return addressed;
+                break;
+            case AddressOf { Target: ArrayAccess addressedArray }:
+                yield return addressedArray.Array;
+                if (addressedArray.Index is LocalVariable addressedIndex)
+                    yield return addressedIndex;
                 break;
         }
     }

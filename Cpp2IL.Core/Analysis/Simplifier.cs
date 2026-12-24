@@ -66,7 +66,7 @@ public static class Simplifier
 
         private void UpdateSourceCache(Block block, Instruction instruction)
         {
-            _sourceCache[block][instruction] = instruction.Operands;
+            _sourceCache[block][instruction] = instruction.Sources;
         }
 
         private bool InlineConstantsSinglePass()
@@ -164,13 +164,8 @@ public static class Simplifier
                         // Replace local with source
                         ReplaceLocalsUntilReassignment(block, i + 1, local, source, stopAtJoins);
 
-                        // If the replacement stopped at a join merging another definition, the local is
-                        // still live there - keep its defining move rather than dropping the value on this path.
                         if (IsLocalUsedAfterInstruction(block, i + 1, local, out _))
                             continue;
-
-                        if (!_method.ParameterLocals.Contains(local))
-                            _method.Locals.Remove(local);
 
                         // Change that move to nop
                         instruction.OpCode = OpCode.Nop;
@@ -206,6 +201,7 @@ public static class Simplifier
         private void ReplaceLocalsUntilReassignment(Block startBlock, int startIndex, LocalVariable local,
             IOperand replacement, bool stopAtJoins)
         {
+            var readsMutableMemory = IsMutableMemoryRead(replacement);
             var visited = new HashSet<Block>();
             var remaining = new Stack<(Block, int)>(_graph.Blocks.Count);
 
@@ -219,19 +215,19 @@ public static class Simplifier
             while (remaining.Count > 0)
             {
                 var (currentBlock, index) = remaining.Pop();
+                var stopped = false;
 
-                // Process instructions starting at the given index
                 for (var i = index; i < currentBlock.Instructions.Count; i++)
                 {
                     var instruction = currentBlock.Instructions[i];
+                    var destIndex = instruction.Destination is LocalVariable ? instruction.DestinationOperandIndex : -1;
 
-                    // Stop on this branch when reassigned
-                    if (instruction.Destination is LocalVariable destLocal && destLocal == local)
-                        return;
-
-                    // Replace operands
+                    // replace uses in this instruction before checking if it redefines local or replacement
                     for (var j = 0; j < instruction.Operands.Count; j++)
                     {
+                        if (j == destIndex)
+                            continue;
+
                         var operand = instruction.Operands[j];
 
                         if (operand is LocalVariable usedLocal && usedLocal == local)
@@ -239,36 +235,53 @@ public static class Simplifier
                             instruction.SetOperand(j, replacement);
                             UpdateSourceCache(currentBlock, instruction);
                         }
-
-                        // A memory operand's base/index holds an address, so only a local replacement may
-                        // be substituted there (copy propagation). A constant/value replacement is left in
-                        // place - the caller sees the local is still used and keeps its defining move.
                         else if (operand is MemoryOperand memory && replacement is LocalVariable)
                         {
+                            var modified = false;
                             if (memory.Base is LocalVariable baseLocal && baseLocal == local)
+                            {
                                 memory.Base = replacement;
+                                modified = true;
+                            }
 
                             if (memory.Index is LocalVariable indexLocal && indexLocal == local)
+                            {
                                 memory.Index = replacement;
+                                modified = true;
+                            }
 
-                            instruction.SetOperand(j, memory);
-                            UpdateSourceCache(currentBlock, instruction);
+                            if (modified)
+                            {
+                                instruction.SetOperand(j, memory);
+                                UpdateSourceCache(currentBlock, instruction);
+                            }
                         }
-
-                        // The object a field is accessed on is an address just like a memory base.
                         else if (operand is FieldReference field && replacement is LocalVariable fieldReplacement &&
                                  field.Local == local)
                         {
                             field.Local = fieldReplacement;
                         }
                     }
+
+                    if (instruction.Destination is LocalVariable destLocal
+                        && (destLocal == local || OperandReferencesLocal(replacement, destLocal)))
+                    {
+                        stopped = true;
+                        break;
+                    }
+
+                    if (readsMutableMemory && MayMutateMemory(instruction))
+                    {
+                        stopped = true;
+                        break;
+                    }
                 }
 
-                // Process successors
+                if (stopped)
+                    continue;
+
                 foreach (var successor in currentBlock.Successors)
                 {
-                    // A join merges this local's other definitions, so for a non-SSA (multiply-defined)
-                    // local the replacement must not flow past it - the value there is path-dependent.
                     if (stopAtJoins && successor.Predecessors.Count > 1)
                         continue;
 
@@ -277,6 +290,38 @@ public static class Simplifier
                 }
             }
         }
+
+        private static bool IsMutableMemoryRead(IOperand operand) =>
+            operand is FieldReference or ArrayAccess or ArrayLength
+            || (operand is MemoryOperand mem && !mem.IsConstant);
+
+        private static bool MayMutateMemory(Instruction instruction)
+        {
+            if (instruction.OpCode is OpCode.Call or OpCode.CallVoid or OpCode.IndirectCall or OpCode.IndirectJump)
+                return true;
+
+            if (instruction.OpCode == OpCode.Move && instruction.Operands.Count > 0
+                && instruction.Operands[0] is FieldReference or MemoryOperand or ArrayAccess)
+                return true;
+
+            foreach (var operand in instruction.Operands)
+                if (operand is AddressOf)
+                    return true;
+
+            return false;
+        }
+
+        private static bool OperandReferencesLocal(IOperand operand, LocalVariable target) =>
+            operand switch
+            {
+                LocalVariable l => ReferenceEquals(l, target),
+                FieldReference f => ReferenceEquals(f.Local, target),
+                MemoryOperand m => ReferenceEquals(m.Base, target) || ReferenceEquals(m.Index, target),
+                ArrayAccess a => ReferenceEquals(a.Array, target) || ReferenceEquals(a.Index, target),
+                ArrayLength l => ReferenceEquals(l.Array, target),
+                AddressOf { Target: { } t } => OperandReferencesLocal(t, target),
+                _ => false,
+            };
 
         private bool IsLocalUsedAfterInstruction(Block startBlock, int startIndex, LocalVariable local, out bool usedByMemory)
         {
@@ -295,21 +340,17 @@ public static class Simplifier
             while (remaining.Count > 0)
             {
                 var (currentBlock, index) = remaining.Pop();
-
                 var blockSources = _sourceCache[currentBlock];
+                var redefined = false;
 
-                // Process instructions
                 for (var i = index; i < currentBlock.Instructions.Count; i++)
                 {
                     var instruction = currentBlock.Instructions[i];
                     var sources = blockSources[instruction];
 
-                    // Direct usage check
                     if (sources.Contains(local))
                         return true;
 
-                    // A field access reads the object it is on, whether the field is being read or written,
-                    // so the destination has to be considered too - a store is not in Sources.
                     foreach (var operand in instruction.Operands)
                     {
                         if (operand is FieldReference field && field.Local == local)
@@ -318,8 +359,6 @@ public static class Simplifier
                             return true;
                         }
 
-                        // Likewise, an array element or length reads the array, and taking a slot's address reads it
-                        // however the callee uses it - none of which are in Sources when they sit in a destination position.
                         if (operand is ArrayAccess array && (array.Array == local || array.Index == local as IOperand))
                         {
                             usedByMemory = true;
@@ -339,7 +378,6 @@ public static class Simplifier
                         }
                     }
 
-                    // Used in memory operand
                     foreach (var source in sources)
                     {
                         if (source is MemoryOperand memory)
@@ -357,9 +395,17 @@ public static class Simplifier
                             }
                         }
                     }
+
+                    if (instruction.Destination is LocalVariable destLocal && destLocal == local)
+                    {
+                        redefined = true;
+                        break;
+                    }
                 }
 
-                // Process successors
+                if (redefined)
+                    continue;
+
                 foreach (var successor in currentBlock.Successors)
                 {
                     if (visited.Add(successor))

@@ -81,18 +81,20 @@ public static class KeyFunctionRecovery
     private static void RewriteBox(Instruction instruction)
     {
         // function name, result, class, address of value.
-        if (instruction.OpCode != OpCode.Call || instruction.Operands is not [_, var result, TypeAnalysisContext boxedType, var value, ..])
+        if (instruction.OpCode != OpCode.Call || instruction.Operands is not [_, var result, TypeAnalysisContext rawType, var value, ..])
             return;
 
+        var boxedType = rawType is RuntimeClassTypeAnalysisContext rc ? rc.RepresentedType : rawType;
         instruction.OpCode = OpCode.Box;
         instruction.SetOperands(result, boxedType, value);
     }
 
     private static void RewriteTypeObject(Instruction instruction)
     {
-        if (instruction.OpCode != OpCode.Call || instruction.Operands is not [_, var result, TypeAnalysisContext type, ..])
+        if (instruction.OpCode != OpCode.Call || instruction.Operands is not [_, var result, TypeAnalysisContext rawType, ..])
             return;
 
+        var type = rawType is RuntimeClassTypeAnalysisContext rc ? rc.RepresentedType : rawType;
         instruction.OpCode = OpCode.Move;
         instruction.SetOperands(result, type);
     }
@@ -173,7 +175,7 @@ public static class KeyFunctionRecovery
             return;
 
         var result = instruction.Operands[1];
-        var klass = instruction.Operands[2];
+        var klass = instruction.Operands[2] is RuntimeClassTypeAnalysisContext rc ? rc.RepresentedType : instruction.Operands[2];
 
         instruction.OpCode = OpCode.Newobj;
         instruction.SetOperands(result, klass);

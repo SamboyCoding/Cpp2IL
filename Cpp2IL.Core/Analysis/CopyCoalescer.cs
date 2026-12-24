@@ -9,9 +9,12 @@ namespace Cpp2IL.Core.Analysis;
 // Merge the copies left behind by SSA destruction.
 public static class CopyCoalescer
 {
-    public static void Run(MethodAnalysisContext method) => Run(method.ControlFlowGraph!);
+    public static void Run(MethodAnalysisContext method)
+        => Run(method.ControlFlowGraph!, new HashSet<LocalVariable>(method.ParameterLocals));
 
-    public static void Run(ISILControlFlowGraph cfg)
+    public static void Run(ISILControlFlowGraph cfg) => Run(cfg, []);
+
+    public static void Run(ISILControlFlowGraph cfg, HashSet<LocalVariable> parameterLocals)
     {
         var copies = FindSameSlotCopies(cfg);
         var escapedSlots = FindEscapedSlotGroups(cfg);
@@ -29,7 +32,7 @@ public static class CopyCoalescer
             candidates.UnionWith(group);
 
         var interference = BuildInterference(cfg, candidates);
-        var groups = new DisjointSet(candidates);
+        var groups = new DisjointSet(candidates, parameterLocals);
 
         foreach (var group in escapedSlots)
         {
@@ -39,6 +42,9 @@ public static class CopyCoalescer
                 var b = groups.Find(group[i]);
 
                 if (a == b || (a.Type != null && b.Type != null && !ReferenceEquals(a.Type, b.Type)))
+                    continue;
+
+                if (groups.HasParameter(a) && groups.HasParameter(b))
                     continue;
 
                 groups.Union(a, b);
@@ -52,6 +58,9 @@ public static class CopyCoalescer
 
             // different types would need a cast at every use, so do this only when the types agree, or one side is null
             if (a.Type != null && b.Type != null && !ReferenceEquals(a.Type, b.Type))
+                continue;
+
+            if (groups.HasParameter(a) && groups.HasParameter(b))
                 continue;
 
             if (a == b || Interferes(interference, groups, a, b))
@@ -229,13 +238,16 @@ public static class CopyCoalescer
 
     private static IEnumerable<LocalVariable> Used(Instruction instruction)
     {
-        var defined = Defined(instruction);
+        var destIndex = instruction.Destination is LocalVariable ? instruction.DestinationOperandIndex : -1;
 
-        foreach (var operand in instruction.Operands)
+        for (var i = 0; i < instruction.Operands.Count; i++)
         {
-            switch (operand)
+            if (i == destIndex)
+                continue;
+
+            switch (instruction.Operands[i])
             {
-                case LocalVariable local when !ReferenceEquals(local, defined):
+                case LocalVariable local:
                     yield return local;
                     break;
                 case MemoryOperand memory:
@@ -257,6 +269,11 @@ public static class CopyCoalescer
                     break;
                 case AddressOf { Target: LocalVariable addressed }:
                     yield return addressed;
+                    break;
+                case AddressOf { Target: ArrayAccess addressedArray }:
+                    yield return addressedArray.Array;
+                    if (addressedArray.Index is LocalVariable addressedIndex)
+                        yield return addressedIndex;
                     break;
             }
         }
@@ -296,6 +313,11 @@ public static class CopyCoalescer
                         case AddressOf { Target: LocalVariable addressed } addressOf:
                             addressOf.Target = groups.Find(addressed);
                             break;
+                        case AddressOf { Target: ArrayAccess addressedArray }:
+                            addressedArray.Array = groups.Find(addressedArray.Array);
+                            if (addressedArray.Index is LocalVariable addressedIndex)
+                                addressedArray.Index = groups.Find(addressedIndex);
+                            break;
                     }
                 }
             }
@@ -315,10 +337,16 @@ public static class CopyCoalescer
         }
     }
 
-    private class DisjointSet(IEnumerable<LocalVariable> locals)
+    private class DisjointSet(IEnumerable<LocalVariable> locals, HashSet<LocalVariable> parameterLocals)
     {
         private readonly Dictionary<LocalVariable, LocalVariable> _parent = locals.ToDictionary(l => l, l => l);
         private readonly Dictionary<LocalVariable, List<LocalVariable>> _members = locals.ToDictionary(l => l, l => new List<LocalVariable> { l });
+        private readonly HashSet<LocalVariable> _hasParameter = locals.Where(l => IsParameter(l, parameterLocals)).ToHashSet();
+
+        private static bool IsParameter(LocalVariable local, HashSet<LocalVariable> parameterLocals) =>
+            local.IsThis || local.IsMethodInfo || local.ParameterIndex >= 0 || parameterLocals.Contains(local);
+
+        public bool HasParameter(LocalVariable representative) => _hasParameter.Contains(representative);
 
         public LocalVariable Find(LocalVariable local)
         {
@@ -336,17 +364,26 @@ public static class CopyCoalescer
 
         public void Union(LocalVariable a, LocalVariable b)
         {
-            // keep whichever already carries a type
-            var (keep, drop) = a.Type != null || b.Type == null ? (a, b) : (b, a);
+            // parameter representative always wins so IlGenerator keeps emitting ldarg
+            var (keep, drop) = _hasParameter.Contains(b) && !_hasParameter.Contains(a)
+                ? (b, a)
+                : _hasParameter.Contains(a) || a.Type != null || b.Type == null
+                    ? (a, b)
+                    : (b, a);
 
             _parent[drop] = keep;
             _members[keep].AddRange(_members[drop]);
             _members.Remove(drop);
 
+            if (_hasParameter.Remove(drop))
+                _hasParameter.Add(keep);
+
             keep.Type ??= drop.Type;
             keep.IsThis |= drop.IsThis;
             keep.IsReturn |= drop.IsReturn;
             keep.IsMethodInfo |= drop.IsMethodInfo;
+            if (keep.ParameterIndex < 0)
+                keep.ParameterIndex = drop.ParameterIndex;
         }
     }
 }

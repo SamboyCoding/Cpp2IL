@@ -1,0 +1,278 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Cpp2IL.Core.Analysis;
+using Cpp2IL.Core.Graphs;
+using Cpp2IL.Core.ISIL;
+using Cpp2IL.Core.Model.Contexts;
+
+namespace Cpp2IL.Core.Tests.Analysis;
+
+public class AnalysisBugFixTests
+{
+    private static MethodAnalysisContext CreateMethod(ISILControlFlowGraph graph, params LocalVariable[] locals)
+    {
+        var method = (MethodAnalysisContext)RuntimeHelpers.GetUninitializedObject(typeof(MethodAnalysisContext));
+        method.ControlFlowGraph = graph;
+        method.Locals = locals.ToList();
+        method.ParameterLocals = [];
+        return method;
+    }
+
+    private static void ResolveJumps(IReadOnlyList<Instruction> instructions)
+    {
+        foreach (var instruction in instructions)
+        {
+            if (instruction.OpCode is OpCode.Jump or OpCode.ConditionalJump)
+                instruction.SetOperand(0, instructions[(int)((Immediate)instruction.Operands[0]).Value]);
+        }
+    }
+
+    [Test]
+    public void SsaRemove_SplitsCriticalEdges()
+    {
+        // cond ? (x = 1) : fallthrough straight to join; join has phi(x_entry, x_then)
+        // entry -> join is a critical edge (entry has 2 successors, join has 2 predecessors)
+        var xEntry = new LocalVariable("x0", new Register(1, "x", 1));
+        var xThen = new LocalVariable("x1", new Register(1, "x", 2));
+        var xJoin = new LocalVariable("x2", new Register(1, "x", 3));
+        var cond = new LocalVariable("cond", new Register(2, "c", 1));
+
+        var instructions = new List<Instruction>
+        {
+            new(0, OpCode.Move, xEntry, Imm(10)),
+            new(1, OpCode.ConditionalJump, Imm(4), cond), // jumps directly to join (critical edge)
+            new(2, OpCode.Move, xThen, Imm(20)),
+            new(3, OpCode.Jump, Imm(4)),
+            new(4, OpCode.Return, xJoin),
+        };
+        ResolveJumps(instructions);
+
+        var cfg = new ISILControlFlowGraph(instructions);
+        var entry = cfg.Blocks.First(b => b.Instructions.Any(i => i.OpCode == OpCode.ConditionalJump));
+        var join = cfg.Blocks.First(b => b.Instructions.Any(i => i.OpCode == OpCode.Return));
+
+        var phiOperands = new List<IOperand> { xJoin };
+        foreach (var pred in join.Predecessors)
+            phiOperands.Add(pred == entry ? xEntry : xThen);
+        join.Instructions.Insert(0, new Instruction(-1, OpCode.Phi, phiOperands));
+
+        var method = CreateMethod(cfg, xEntry, xThen, xJoin, cond);
+        SsaForm.Remove(method);
+
+        // entry must NOT receive Move xJoin, xEntry (which would also execute on the non-critical then branch)
+        Assert.That(entry.Instructions.Any(i => i.OpCode == OpCode.Move && ReferenceEquals(i.Destination, xJoin)), Is.False);
+        // the critical edge was split into a dedicated trampoline block holding the copy
+        var splitBlock = entry.Successors.First(s => s.Instructions.Any(i => i.OpCode == OpCode.Move && ReferenceEquals(i.Destination, xJoin)));
+        Assert.That(splitBlock.Successors, Is.EqualTo(new[] { join }));
+    }
+
+    [Test]
+    public void SsaRemove_SequentializesCyclicPhiCopiesWithoutClobbering()
+    {
+        // loop swapping a and b each iteration: a_phi = phi(a0, b_phi); b_phi = phi(b0, a_phi)
+        var a0 = new LocalVariable("a0", new Register(1, "a", 1));
+        var b0 = new LocalVariable("b0", new Register(2, "b", 1));
+        var aPhi = new LocalVariable("aPhi", new Register(1, "a", 2));
+        var bPhi = new LocalVariable("bPhi", new Register(2, "b", 2));
+        var cond = new LocalVariable("cond", new Register(3, "c", 1));
+
+        var instructions = new List<Instruction>
+        {
+            new(0, OpCode.Move, a0, Imm(1)),
+            new(1, OpCode.Move, b0, Imm(2)),
+            new(2, OpCode.ConditionalJump, Imm(4), cond), // header
+            new(3, OpCode.Jump, Imm(2)),                  // latch back to header
+            new(4, OpCode.Return, aPhi),
+        };
+        ResolveJumps(instructions);
+
+        var cfg = new ISILControlFlowGraph(instructions);
+        var header = cfg.Blocks.First(b => b.Instructions.Any(i => i.OpCode == OpCode.ConditionalJump));
+        var latch = cfg.Blocks.First(b => b.Instructions.Count == 1 && b.Instructions[0].OpCode == OpCode.Jump);
+
+        var aPhiOps = new List<IOperand> { aPhi };
+        var bPhiOps = new List<IOperand> { bPhi };
+        foreach (var pred in header.Predecessors)
+        {
+            aPhiOps.Add(pred == latch ? bPhi : a0);
+            bPhiOps.Add(pred == latch ? aPhi : b0);
+        }
+        header.Instructions.Insert(0, new Instruction(-1, OpCode.Phi, bPhiOps));
+        header.Instructions.Insert(0, new Instruction(-1, OpCode.Phi, aPhiOps));
+
+        var method = CreateMethod(cfg, a0, b0, aPhi, bPhi, cond);
+        SsaForm.Remove(method);
+
+        // simulate the moves in latch: starting from aPhi=1, bPhi=2, after latch moves we must have aPhi=2, bPhi=1
+        var state = new Dictionary<LocalVariable, int> { [aPhi] = 1, [bPhi] = 2 };
+        foreach (var instr in latch.Instructions.Where(i => i.OpCode == OpCode.Move))
+            state[(LocalVariable)instr.Operands[0]] = state[(LocalVariable)instr.Operands[1]];
+
+        Assert.That(state[aPhi], Is.EqualTo(2));
+        Assert.That(state[bPhi], Is.EqualTo(1));
+    }
+
+    [Test]
+    public void CopyCoalescer_PreservesParameterNameAndNeverMergesDistinctParameters()
+    {
+        var paramA = new LocalVariable("paramA", new Register(1, "rcx", -1)) { ParameterIndex = 0 };
+        var tempA = new LocalVariable("v5", new Register(1, "rcx", 2));
+        var ret = new LocalVariable("ret", new Register(2, "rax", 1));
+
+        var cfg = new ISILControlFlowGraph([
+            new(0, OpCode.Move, tempA, paramA),
+            new(1, OpCode.Move, ret, tempA),
+            new(2, OpCode.Return, ret),
+        ]);
+
+        var method = CreateMethod(cfg, paramA, tempA, ret);
+        method.ParameterLocals = [paramA];
+
+        CopyCoalescer.Run(method);
+
+        var retMove = cfg.Instructions.First(i => i.OpCode == OpCode.Move && ReferenceEquals(i.Destination, ret));
+        Assert.That(retMove.Operands[1], Is.SameAs(paramA));
+        Assert.That(((LocalVariable)retMove.Operands[1]).Name, Is.EqualTo("paramA"));
+        Assert.That(((LocalVariable)retMove.Operands[1]).ParameterIndex, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void DeadCodeEliminator_KeepsDefinitionWhenCallUsesSameLocalAsDestAndArg()
+    {
+        var v0 = new LocalVariable("v0", new Register(1, "rax"));
+        var cfg = new ISILControlFlowGraph([
+            new(0, OpCode.Move, v0, Imm(42)),
+            new(1, OpCode.Call, Str("Foo"), v0, v0),
+            new(2, OpCode.Return),
+        ]);
+
+        DeadCodeEliminator.Run(cfg);
+
+        Assert.That(cfg.Instructions.Any(i => i.OpCode == OpCode.Move && ReferenceEquals(i.Destination, v0)), Is.True);
+    }
+
+    [Test]
+    public void ConstantFolder_LogicalNotAndBitwiseNotAreDistinct()
+    {
+        var b = new LocalVariable("b", new Register(1, "b"));
+        var m = new LocalVariable("m", new Register(2, "m"));
+
+        var logNot = new Instruction(0, OpCode.Not, b, Imm(1));
+        var bitNot = new Instruction(1, OpCode.BitwiseNot, m, Imm(1));
+        var cfg = new ISILControlFlowGraph([logNot, bitNot, new(2, OpCode.Return, b)]);
+
+        Assert.That(ConstantFolder.Run(cfg), Is.True);
+        Assert.That(logNot.Operands[1], Is.EqualTo(Imm(0)));
+        Assert.That(bitNot.Operands[1], Is.EqualTo(Imm(~1L)));
+    }
+
+    [Test]
+    public void SsaSimplifier_DoesNotDeleteInitOfAddressedLocal()
+    {
+        var slot = new LocalVariable("slot", new Register(1, "stack_10", 1));
+        var cfg = new ISILControlFlowGraph([
+            new(0, OpCode.Move, slot, Imm(0)),
+            new(1, OpCode.CallVoid, Str("InitOut"), new AddressOf(slot)),
+            new(2, OpCode.Return),
+        ]);
+
+        SsaSimplifier.Run(cfg, []);
+
+        Assert.That(cfg.Instructions.Any(i => i.OpCode == OpCode.Move && ReferenceEquals(i.Destination, slot)), Is.True);
+    }
+
+    [Test]
+    public void Simplifier_DoesNotForwardAcrossSourceReassignmentOrFieldMutation()
+    {
+        var appContext = TestGameLoader.LoadSimple2019Game();
+        var refType = appContext.AllTypes.First(t => !t.IsValueType && t.Fields.Any(f => !f.IsStatic));
+        var field = refType.Fields.First(f => !f.IsStatic);
+
+        var obj = new LocalVariable("obj", new Register(1, "rcx")) { Type = refType };
+        var oldVal = new LocalVariable("oldVal", new Register(2, "rax"));
+        var copy = new LocalVariable("copy", new Register(3, "rdx"));
+        var src = new LocalVariable("src", new Register(4, "r8"));
+
+        // oldVal = obj.field; obj.field = 99; Call(oldVal)
+        // copy = src; src = 123; Call(copy)
+        var cfg = new ISILControlFlowGraph([
+            new(0, OpCode.Move, oldVal, new FieldReference(field, obj, field.Offset)),
+            new(1, OpCode.Move, new FieldReference(field, obj, field.Offset), Imm(99)),
+            new(2, OpCode.CallVoid, Str("UseOld"), oldVal),
+            new(3, OpCode.Move, copy, src),
+            new(4, OpCode.Move, src, Imm(123)),
+            new(5, OpCode.CallVoid, Str("UseCopy"), copy),
+            new(6, OpCode.Return),
+        ]);
+
+        var method = CreateMethod(cfg, obj, oldVal, copy, src);
+        Simplifier.Simplify(method);
+
+        var live = cfg.Instructions;
+        var useOld = live.Single(i => i.OpCode == OpCode.CallVoid && i.Operands[0] is StringLiteral { Value: "UseOld" });
+        Assert.That(useOld.Operands[1], Is.SameAs(oldVal));
+
+        var useCopy = live.Single(i => i.OpCode == OpCode.CallVoid && i.Operands[0] is StringLiteral { Value: "UseCopy" });
+        Assert.That(useCopy.Operands[1], Is.SameAs(copy));
+    }
+
+    [Test]
+    public void LocalVariables_UnusedEarlierParameterDoesNotShiftLaterParameterTypes()
+    {
+        var appContext = TestGameLoader.LoadSimple2019Game();
+        var intType = appContext.SystemTypes.SystemInt32Type;
+        var strType = appContext.SystemTypes.SystemStringType;
+
+        var param1Reg = new Register(2, "rdx", -1);
+        var method = new InjectedMethodAnalysisContext(
+            appContext.SystemTypes.SystemObjectType,
+            "UnusedFirstParam",
+            appContext.SystemTypes.SystemVoidType,
+            MethodAttributes.Public | MethodAttributes.Static,
+            [intType, strType],
+            ["unusedInt", "usedStr"])
+        {
+            ParameterOperands = [new Register(1, "rcx", -1), param1Reg],
+            ControlFlowGraph = new ISILControlFlowGraph([
+                new(0, OpCode.CallVoid, Str("Consume"), param1Reg),
+                new(1, OpCode.Return),
+            ]),
+        };
+
+        LocalVariables.CreateAll(method);
+        LocalVariables.ResolveTypesAndFields(method);
+
+        var usedLocal = method.ParameterLocals.Single();
+        Assert.That(usedLocal.Name, Is.EqualTo("usedStr"));
+        Assert.That(usedLocal.Type, Is.SameAs(strType));
+    }
+
+    [Test]
+    public void StackAnalyzer_FrameAliasSurvivesEpiloguePop()
+    {
+        var rbp = new Register(null, "rbp");
+        var rsp = new Register(null, "rsp");
+        var rax = new Register(null, "rax");
+
+        var cfg = new ISILControlFlowGraph([
+            new(0, OpCode.ShiftStack, Imm(-8)),                          // push rbp
+            new(1, OpCode.Move, rbp, rsp),                               // mov rbp, rsp
+            new(2, OpCode.ShiftStack, Imm(-0x20)),                       // sub rsp, 0x20
+            new(3, OpCode.Move, rax, new MemoryOperand(rbp, addend: -8)),// mov rax, [rbp - 8]
+            new(4, OpCode.ShiftStack, Imm(0x20)),                        // add rsp, 0x20
+            new(5, OpCode.Move, rbp, new StackOffset(0)),                // pop rbp
+            new(6, OpCode.ShiftStack, Imm(8)),
+            new(7, OpCode.Return, rax),
+        ]);
+
+        var method = CreateMethod(cfg);
+        method.ParameterOperands = [];
+        StackAnalyzer.Analyze(method);
+
+        var load = cfg.Instructions.First(i => i.OpCode == OpCode.Move && i.Operands[0] is Register { Name: "rax" });
+        Assert.That(load.Operands[1], Is.TypeOf<Register>());
+        Assert.That(((Register)load.Operands[1]).Name, Is.EqualTo("stack_-10"));
+    }
+}

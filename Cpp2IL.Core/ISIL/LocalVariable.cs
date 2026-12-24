@@ -15,6 +15,7 @@ public class LocalVariable(string name, Register register, TypeAnalysisContext? 
     public bool IsThis = false;
     public bool IsReturn = false;
     public bool IsMethodInfo = false;
+    public int ParameterIndex = -1;
 
     public override string ToString() => Type == null ? $"{Name} @ {Register}" : $"{Name} @ {Register} ({Type.FullName})";
 }

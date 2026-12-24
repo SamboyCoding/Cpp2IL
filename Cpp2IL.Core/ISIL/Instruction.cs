@@ -81,6 +81,25 @@ public class Instruction : IOperand
         ResetSources();
     }
 
+    public int DestinationOperandIndex =>
+        OpCode switch
+        {
+            OpCode.Move or OpCode.Phi
+                or OpCode.Add or OpCode.Subtract or OpCode.Multiply or OpCode.Divide or OpCode.Modulo
+                or OpCode.ShiftLeft or OpCode.ShiftRight
+                or OpCode.And or OpCode.Or or OpCode.Xor
+                or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate
+                or OpCode.CheckEqual or OpCode.CheckGreater or OpCode.CheckLess
+                or OpCode.CheckNotEqual or OpCode.CheckGreaterOrEqual or OpCode.CheckLessOrEqual
+                or OpCode.Newobj or OpCode.Box
+                when _operands.Count > 0 && !IsConstantValue(_operands[0]) => 0,
+
+            OpCode.Call or OpCode.IndirectCall
+                when _operands.Count >= 2 && !IsConstantValue(_operands[1]) => 1,
+
+            _ => -1
+        };
+
     public IOperand? Destination
     {
         get => GetOrSetDestination();
@@ -104,6 +123,7 @@ public class Instruction : IOperand
             case OpCode.Or:
             case OpCode.Xor:
             case OpCode.Not:
+            case OpCode.BitwiseNot:
             case OpCode.Negate:
             case OpCode.CheckEqual:
             case OpCode.CheckGreater:
@@ -150,7 +170,7 @@ public class Instruction : IOperand
         var sources = OpCode switch
         {
             OpCode.Move or OpCode.ConditionalJump
-                or OpCode.ShiftStack or OpCode.Not or OpCode.Negate
+                or OpCode.ShiftStack or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate
                 or OpCode.Newobj
                 => [_operands[1]],
 

@@ -21,9 +21,10 @@ public static class ConstantFolder
 
     private static bool TryFold(Instruction instruction)
     {
-        // Unary constant folds.
         if (instruction is { OpCode: OpCode.Not, Operands: [_, Immediate n] })
-            return ToConstant(instruction, ~n.Value);
+            return ToConstant(instruction, n.Value == 0 ? 1 : 0);
+        if (instruction is { OpCode: OpCode.BitwiseNot, Operands: [_, Immediate bn] })
+            return ToConstant(instruction, ~bn.Value);
         if (instruction is { OpCode: OpCode.Negate, Operands: [_, Immediate m] })
             return ToConstant(instruction, -m.Value);
 

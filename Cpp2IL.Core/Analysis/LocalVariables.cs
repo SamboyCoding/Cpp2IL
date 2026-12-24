@@ -74,7 +74,8 @@ public static class LocalVariables
         {
             if (instruction.OpCode != OpCode.Return || instruction.Operands.Count != 1) continue;
 
-            var returnLocal = (LocalVariable)instruction.Sources[0];
+            if (instruction.Operands[0] is not LocalVariable returnLocal)
+                continue;
 
             returnLocal.Name = $"returnVal{retValIndex + 1}";
             returnLocal.IsReturn = true;
@@ -126,6 +127,7 @@ public static class LocalVariables
                 continue;
 
             local.Name = method.Parameters[i].ParameterName;
+            local.ParameterIndex = i;
             paramLocals.Add(local);
         }
 
@@ -430,7 +432,7 @@ public static class LocalVariables
                 case OpCode.Divide or OpCode.Modulo:
                     changed |= PropagateArithmetic(instruction, method) || PropagateIntegerResult(instruction, method);
                     break;
-                case OpCode.And or OpCode.Or or OpCode.Xor or OpCode.Not or OpCode.Negate
+                case OpCode.And or OpCode.Or or OpCode.Xor or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate
                     or OpCode.ShiftLeft or OpCode.ShiftRight:
                     changed |= PropagateIntegerResult(instruction, method);
                     break;
@@ -639,6 +641,7 @@ public static class LocalVariables
 
             // 'this' param
             if (!calledMethod.IsStatic
+                && thisParamIndex < instruction.Operands.Count
                 && instruction.Operands[thisParamIndex] is LocalVariable thisParam)
             {
                 changed |= SetTypeIfUnknown(thisParam, calledMethod.DeclaringType);
@@ -646,6 +649,7 @@ public static class LocalVariables
 
             // Value type instance method, first arg is address of value, but we need to type the value
             if (!calledMethod.IsStatic
+                && thisParamIndex < instruction.Operands.Count
                 && Addressed(instruction.Operands[thisParamIndex]) is { } addressedReceiver
                 && calledMethod.DeclaringType is { IsValueType: true } valueType)
             {
@@ -699,17 +703,13 @@ public static class LocalVariables
             return;
 
         // Normal params
-        var paramIndex = 0;
         foreach (var local in method.ParameterLocals)
         {
             if (local.IsThis || local.IsMethodInfo)
                 continue;
 
-            if (paramIndex >= method.Parameters.Count)
-                break;
-
-            local.Type = method.Parameters[paramIndex].ParameterType;
-            paramIndex++;
+            if (local.ParameterIndex >= 0 && local.ParameterIndex < method.Parameters.Count)
+                local.Type = method.Parameters[local.ParameterIndex].ParameterType;
         }
     }
 

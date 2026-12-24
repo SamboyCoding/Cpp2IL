@@ -132,10 +132,15 @@ public static class RgctxResolver
         {
             switch (entry.type)
             {
-                case Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_CLASS or Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_TYPE:
+                case Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_CLASS:
                 {
                     var inflated = GenericInstantiation.Instantiate(appContext.ResolveIl2CppType(entry.Type), typeArguments, methodArguments);
                     return new RuntimeClassTypeAnalysisContext(inflated, inflated.DeclaringAssembly);
+                }
+
+                case Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_TYPE:
+                {
+                    return GenericInstantiation.Instantiate(appContext.ResolveIl2CppType(entry.Type), typeArguments, methodArguments);
                 }
 
                 case Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_METHOD:

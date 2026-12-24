@@ -86,6 +86,9 @@ public enum OpCode
     /// <summary>Logical not on op 2, moves the result into op 1</summary>
     Not,
 
+    /// <summary>Bitwise not on op 2, moves the result into op 1</summary>
+    BitwiseNot,
+
     /// <summary>Negates op 2, moves the result into op 1</summary>
     Negate,
 

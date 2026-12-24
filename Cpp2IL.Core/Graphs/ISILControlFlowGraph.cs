@@ -534,5 +534,12 @@ public class ISILControlFlowGraph
         to.Predecessors.Add(from);
     }
 
+    public Block CreateBlock()
+    {
+        var block = new Block { ID = idCounter++ };
+        Blocks.Add(block);
+        return block;
+    }
+
     protected void AddBlock(Block block) => Blocks.Add(block);
 }

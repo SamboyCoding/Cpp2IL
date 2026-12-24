@@ -393,12 +393,12 @@ public class X86InstructionSet : Cpp2IlInstructionSet
                     Add(instruction.IP, ISIL.OpCode.ShiftRight, temp, dest, bit);
                     Add(instruction.IP, ISIL.OpCode.And, new ISIL.Register(null, "CF"), temp, Imm(1));
                     Add(instruction.IP, ISIL.OpCode.ShiftLeft, temp, Imm(1), bit);
-                    Add(instruction.IP, ISIL.OpCode.Not, temp, temp); // temp = ~(1 << bit)
+                    Add(instruction.IP, ISIL.OpCode.BitwiseNot, temp, temp); // temp = ~(1 << bit)
                     Add(instruction.IP, ISIL.OpCode.And, dest, dest, temp);
                     break;
                 }
             case Mnemonic.Not:
-                Add(instruction.IP, ISIL.OpCode.Not, ConvertOperand(instruction, 0), ConvertOperand(instruction, 0));
+                Add(instruction.IP, ISIL.OpCode.BitwiseNot, ConvertOperand(instruction, 0), ConvertOperand(instruction, 0));
                 break;
             case Mnemonic.Neg: // dest := -dest
                 Add(instruction.IP, ISIL.OpCode.Negate, ConvertOperand(instruction, 0), ConvertOperand(instruction, 0));

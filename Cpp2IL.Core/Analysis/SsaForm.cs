@@ -117,9 +117,11 @@ public class SsaForm
     // A plain read of the register's value. The address-takes themselves don't count.
     private static bool Reads(Instruction instruction, Register register)
     {
+        var destIndex = instruction.Destination is Register ? instruction.DestinationOperandIndex : -1;
+
         for (var i = 0; i < instruction.Operands.Count; i++)
         {
-            if (i == 0 && instruction.Destination is Register)
+            if (i == destIndex)
                 continue;
 
             var reads = instruction.Operands[i] switch
@@ -288,20 +290,22 @@ public class SsaForm
                 }
             }
 
-            // Resolve the phi operands of successors that correspond to this block's outgoing edge.
-            foreach (var successor in block.Successors)
+            // Resolve the phi operands of successors that correspond to this block's outgoing edges.
+            foreach (var successor in block.Successors.Distinct())
             {
-                var predIndex = successor.Predecessors.IndexOf(block);
-                if (predIndex < 0)
-                    continue;
-
-                foreach (var phi in successor.Instructions)
+                for (var predIndex = 0; predIndex < successor.Predecessors.Count; predIndex++)
                 {
-                    if (phi.OpCode != OpCode.Phi)
+                    if (successor.Predecessors[predIndex] != block)
                         continue;
 
-                    var regNumber = ((Register)phi.Operands[0]).Number;
-                    phi.SetOperand(1 + predIndex, CurrentVersion(regNumber));
+                    foreach (var phi in successor.Instructions)
+                    {
+                        if (phi.OpCode != OpCode.Phi)
+                            continue;
+
+                        var regNumber = ((Register)phi.Operands[0]).Number;
+                        phi.SetOperand(1 + predIndex, CurrentVersion(regNumber));
+                    }
                 }
             }
 
@@ -363,17 +367,12 @@ public class SsaForm
         return versioned;
     }
 
-    /// <summary>
-    /// Destroys SSA form by replacing each phi with copies on the incoming edges. For a phi
-    /// <c>dest = phi(s0, s1, ...)</c> a <c>Move dest, s[i]</c> is appended (before the terminator)
-    /// to the i-th predecessor. Phi operands are positionally aligned to the predecessor list, so
-    /// the i-th source belongs to the i-th predecessor.
-    /// </summary>
     public static void Remove(MethodAnalysisContext method)
     {
         var cfg = method.ControlFlowGraph!;
+        var tempCounter = 0;
 
-        foreach (var block in cfg.Blocks)
+        foreach (var block in cfg.Blocks.ToList())
         {
             var phiInstructions = block.Instructions
                 .Where(i => i.OpCode == OpCode.Phi)
@@ -385,7 +384,7 @@ public class SsaForm
             for (var predIndex = 0; predIndex < block.Predecessors.Count; predIndex++)
             {
                 var predecessor = block.Predecessors[predIndex];
-                var moves = new List<Instruction>();
+                var pending = new List<(IOperand Dest, IOperand Src)>();
 
                 foreach (var phi in phiInstructions)
                 {
@@ -395,14 +394,22 @@ public class SsaForm
                     var destination = phi.Operands[0];
                     var source = phi.Operands[1 + predIndex];
 
-                    // Skip redundant self-copies.
                     if (Equals(destination, source))
                         continue;
 
-                    moves.Add(new Instruction(-1, OpCode.Move, destination, source));
+                    pending.Add((destination, source));
                 }
 
-                InsertBeforeTerminator(predecessor, moves);
+                if (pending.Count == 0)
+                    continue;
+
+                var moves = SequentializeParallelCopies(pending, method, ref tempCounter);
+
+                var targetBlock = predecessor.Successors.Count > 1 && block.Predecessors.Count > 1
+                    ? SplitCriticalEdge(cfg, predecessor, block, predIndex)
+                    : predecessor;
+
+                InsertBeforeTerminator(targetBlock, moves);
             }
 
             foreach (var phi in phiInstructions)
@@ -414,6 +421,95 @@ public class SsaForm
 
         cfg.RemoveNops();
         cfg.RemoveEmptyBlocks();
+    }
+
+    private static Block SplitCriticalEdge(ISILControlFlowGraph cfg, Block predecessor, Block target, int predIndex)
+    {
+        var split = cfg.CreateBlock();
+        split.Predecessors.Add(predecessor);
+        split.Successors.Add(target);
+        split.AddInstruction(new Instruction(-1, OpCode.Jump, target));
+        split.CalculateBlockType();
+
+        // count which duplicate edge (if any) this predIndex represents
+        var occurrence = 0;
+        for (var i = 0; i < predIndex; i++)
+            if (target.Predecessors[i] == predecessor)
+                occurrence++;
+
+        var seen = 0;
+        for (var i = 0; i < predecessor.Successors.Count; i++)
+        {
+            if (predecessor.Successors[i] != target)
+                continue;
+
+            if (seen == occurrence)
+            {
+                predecessor.Successors[i] = split;
+                break;
+            }
+
+            seen++;
+        }
+
+        target.Predecessors[predIndex] = split;
+
+        if (predecessor.Instructions.Count > 0
+            && predecessor.Instructions[^1] is { OpCode: OpCode.Jump or OpCode.ConditionalJump } terminator
+            && ReferenceEquals(terminator.Operands[0], target)
+            && occurrence == 0)
+            terminator.SetOperand(0, split);
+
+        return split;
+    }
+
+    private static List<Instruction> SequentializeParallelCopies(List<(IOperand Dest, IOperand Src)> pending, MethodAnalysisContext method, ref int tempCounter)
+    {
+        var moves = new List<Instruction>(pending.Count);
+
+        while (pending.Count > 0)
+        {
+            var readyIndex = -1;
+            for (var i = 0; i < pending.Count; i++)
+            {
+                var dest = pending[i].Dest;
+                var usedAsSource = false;
+                for (var j = 0; j < pending.Count; j++)
+                {
+                    if (Equals(pending[j].Src, dest))
+                    {
+                        usedAsSource = true;
+                        break;
+                    }
+                }
+
+                if (!usedAsSource)
+                {
+                    readyIndex = i;
+                    break;
+                }
+            }
+
+            if (readyIndex >= 0)
+            {
+                var (dest, src) = pending[readyIndex];
+                pending.RemoveAt(readyIndex);
+                moves.Add(new Instruction(-1, OpCode.Move, dest, src));
+                continue;
+            }
+
+            // everything left is in a cycle, break it with a fresh temp
+            var (cycleDest, cycleSrc) = pending[0];
+            var tempName = $"phiTemp{tempCounter++}";
+            var tempType = (cycleSrc as LocalVariable)?.Type ?? (cycleDest as LocalVariable)?.Type;
+            var temp = new LocalVariable(tempName, new Register(null, tempName), tempType);
+            method.Locals?.Add(temp);
+
+            moves.Add(new Instruction(-1, OpCode.Move, temp, cycleSrc));
+            pending[0] = (cycleDest, temp);
+        }
+
+        return moves;
     }
 
     /// <summary>

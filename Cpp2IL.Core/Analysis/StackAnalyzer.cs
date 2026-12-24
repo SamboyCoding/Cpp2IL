@@ -52,15 +52,13 @@ public class StackAnalyzer
         graph.RemoveEmptyBlocks();
     }
 
-    // consider mov [reg], [stack pointer]
-    // now we need to handle [reg] as if it were a stack pointer, forever.
     private void ResolveFrameAliases(ISILControlFlowGraph graph)
     {
         var aliases = new Dictionary<string, int>();
 
         foreach (var instruction in graph.EntryBlock.Successors.SelectMany(b => b.Instructions))
         {
-            if (instruction is { OpCode: OpCode.Move, Operands: [Register destination, Register { Name: "rsp" }] }
+            if (instruction is { OpCode: OpCode.Move, Operands: [Register destination, Register { Name: "rsp" or "esp" or "SP" }] }
                 && _instructionState.TryGetValue(instruction, out var atCopy))
                 aliases[destination.Name] = atCopy.Size;
         }
@@ -68,30 +66,50 @@ public class StackAnalyzer
         if (aliases.Count == 0)
             return;
 
-        // Following a register that gets reassigned would need flow analysis, so stop trusting it entirely
-        foreach (var instruction in graph.Instructions)
+        // ignore epilogue pop restores (Move rbp, StackOffset) in return/tailcall blocks so normal frame pointers survive
+        foreach (var block in graph.Blocks)
         {
-            if (instruction is { OpCode: OpCode.Move, Operands: [Register, Register { Name: "rsp" }] })
-                continue;
+            var isEpilogueBlock = block.BlockType is BlockType.Return or BlockType.TailCall;
 
-            if (instruction.Destination is Register written)
-                aliases.Remove(written.Name);
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction is { OpCode: OpCode.Move, Operands: [Register, Register { Name: "rsp" or "esp" or "SP" }] })
+                    continue;
+
+                if (isEpilogueBlock && instruction is { OpCode: OpCode.Move, Operands: [Register, StackOffset] })
+                    continue;
+
+                if (instruction.Destination is Register written)
+                    aliases.Remove(written.Name);
+            }
         }
 
-        foreach (var instruction in graph.Instructions)
+        if (aliases.Count == 0)
+            return;
+
+        foreach (var block in graph.Blocks)
         {
-            if (!_instructionState.TryGetValue(instruction, out var state))
-                continue;
+            var activeAliases = new Dictionary<string, int>(aliases);
 
-            for (var i = 0; i < instruction.Operands.Count; i++)
+            foreach (var instruction in block.Instructions)
             {
-                if (instruction.Operands[i] is not MemoryOperand { Index: null, Scale: 0, Base: Register frameBase } memory)
+                if (!_instructionState.TryGetValue(instruction, out var state))
                     continue;
 
-                if (!aliases.TryGetValue(frameBase.Name, out var frameOffset))
-                    continue;
+                for (var i = 0; i < instruction.Operands.Count; i++)
+                {
+                    if (instruction.Operands[i] is not MemoryOperand { Index: null, Scale: 0, Base: Register frameBase } memory)
+                        continue;
 
-                instruction.SetOperand(i, new StackOffset((int)(frameOffset + memory.Addend - state.Size)));
+                    if (!activeAliases.TryGetValue(frameBase.Name, out var frameOffset))
+                        continue;
+
+                    instruction.SetOperand(i, new StackOffset((int)(frameOffset + memory.Addend - state.Size)));
+                }
+
+                if (instruction.Destination is Register written
+                    && instruction is not { OpCode: OpCode.Move, Operands: [Register, Register { Name: "rsp" or "esp" or "SP" }] })
+                    activeAliases.Remove(written.Name);
             }
         }
     }

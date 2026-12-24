@@ -72,7 +72,7 @@ public static class InternalCallGuardRemover
         if (merge == resolveBlock || merge == cfg.EntryBlock || merge == cfg.ExitBlock)
             return RewriteInPlace(cfg, resolve, pointer);
 
-        if (!TryCollectRegion(cfg, guard, resolveBlock, merge, out var region, out var cacheAddress))
+        if (!TryCollectRegion(cfg, guard, resolveBlock, merge, resolve, out var region, out var cacheAddress))
             return RewriteInPlace(cfg, resolve, pointer);
 
         MetadataInitGuardRemover.Excise(cfg, guard, resolveBlock, merge, region);
@@ -81,7 +81,7 @@ public static class InternalCallGuardRemover
         return true;
     }
 
-    private static bool TryCollectRegion(ISILControlFlowGraph cfg, Block guard, Block resolveBlock, Block merge, out HashSet<Block> region, out long cacheAddress)
+    private static bool TryCollectRegion(ISILControlFlowGraph cfg, Block guard, Block resolveBlock, Block merge, Instruction resolve, out HashSet<Block> region, out long cacheAddress)
     {
         region = [];
         cacheAddress = 0;
@@ -93,7 +93,6 @@ public static class InternalCallGuardRemover
         {
             var block = queue.Dequeue();
 
-            // Reaching the merge or falling off the end of the method are both fine, they just aren't ours
             if (block == merge || block == cfg.ExitBlock)
                 continue;
 
@@ -104,16 +103,50 @@ public static class InternalCallGuardRemover
                 continue;
 
             foreach (var instruction in block.Instructions)
+            {
+                if (ReferenceEquals(instruction, resolve))
+                    continue;
+
                 if (instruction is { OpCode: OpCode.Move, Operands: [MemoryOperand { IsConstant: true } cache, _] })
+                {
                     cacheAddress = cache.Addend;
+                    continue;
+                }
+
+                if (!IsAllowedInGuardRegion(instruction))
+                    return false;
+            }
 
             foreach (var successor in block.Successors)
                 queue.Enqueue(successor);
         }
 
-        // Without the write back to the cache this isn't the resolution region
-        return cacheAddress != 0;
+        if (cacheAddress == 0)
+            return false;
+
+        var collected = region;
+        foreach (var block in collected)
+        {
+            if (block.Predecessors.Any(p => p != guard && !collected.Contains(p)))
+                return false;
+            if (block.Successors.Any(s => s != merge && s != cfg.ExitBlock && !collected.Contains(s)))
+                return false;
+        }
+
+        return true;
     }
+
+    private static bool IsAllowedInGuardRegion(Instruction instruction) =>
+        instruction.OpCode switch
+        {
+            OpCode.Nop or OpCode.Jump or OpCode.ConditionalJump or OpCode.Phi or OpCode.Throw or OpCode.Return or OpCode.Interrupt => true,
+            OpCode.Move or OpCode.Add or OpCode.Subtract or OpCode.Multiply or OpCode.Divide or OpCode.Modulo
+                or OpCode.ShiftLeft or OpCode.ShiftRight or OpCode.And or OpCode.Or or OpCode.Xor
+                or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate
+                or (>= OpCode.CheckEqual and <= OpCode.CheckLessOrEqual)
+                => instruction.Destination is LocalVariable,
+            _ => false,
+        };
 
     private static void RewriteCacheReads(ISILControlFlowGraph cfg, long cacheAddress, RuntimeMethodInfoAnalysisContext pointer)
     {
@@ -146,7 +179,8 @@ public static class InternalCallGuardRemover
                 var source = instruction switch
                 {
                     { OpCode: OpCode.Move, Operands: [_, RuntimeMethodInfoAnalysisContext { RepresentedMethod: { } represented }] } => represented,
-                    { OpCode: OpCode.Move or OpCode.Phi, Operands: [_, LocalVariable copied] } when pointers.TryGetValue(copied, out var known) => known,
+                    { OpCode: OpCode.Move, Operands: [_, LocalVariable copied] } when pointers.TryGetValue(copied, out var known) => known,
+                    { OpCode: OpCode.Phi } => CommonPhiMethod(instruction, pointers),
                     _ => null,
                 };
 
@@ -186,5 +220,22 @@ public static class InternalCallGuardRemover
         }
 
         return changed;
+    }
+
+    private static MethodAnalysisContext? CommonPhiMethod(Instruction phi, Dictionary<LocalVariable, MethodAnalysisContext> pointers)
+    {
+        MethodAnalysisContext? common = null;
+        for (var i = 1; i < phi.Operands.Count; i++)
+        {
+            if (phi.Operands[i] is not LocalVariable input || !pointers.TryGetValue(input, out var method))
+                return null;
+
+            if (common == null)
+                common = method;
+            else if (!ReferenceEquals(common, method))
+                return null;
+        }
+
+        return common;
     }
 }

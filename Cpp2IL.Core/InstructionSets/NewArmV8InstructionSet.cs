@@ -435,12 +435,12 @@ public class NewArmV8InstructionSet : Cpp2IlInstructionSet
                 {
                     var temp = new Register(null, "TEMP");
                     Add(address, OpCode.Move, temp, ConvertOperand(instruction, 1));
-                    Add(address, OpCode.Not, temp, temp);
+                    Add(address, OpCode.BitwiseNot, temp, temp);
                     Add(address, OpCode.Move, ConvertOperand(instruction, 0), temp);
                     break;
                 }
             case Arm64Mnemonic.MVN:
-                Add(address, OpCode.Not, ConvertOperand(instruction, 0), ConvertOperand(instruction, 1));
+                Add(address, OpCode.BitwiseNot, ConvertOperand(instruction, 0), ConvertOperand(instruction, 1));
                 break;
             case Arm64Mnemonic.ADR:
                 Add(address, OpCode.Move, ConvertOperand(instruction, 0), ConvertOperand(instruction, 1));
@@ -611,7 +611,7 @@ public class NewArmV8InstructionSet : Cpp2IlInstructionSet
             case Arm64Mnemonic.EON:
                 {
                     var temp = new Register(null, "TEMP");
-                    Add(address, OpCode.Not, temp, ConvertOperand(instruction, 2));
+                    Add(address, OpCode.BitwiseNot, temp, ConvertOperand(instruction, 2));
                     var opCode = instruction.Mnemonic switch
                     {
                         Arm64Mnemonic.ORN => OpCode.Or,
@@ -837,7 +837,7 @@ public class NewArmV8InstructionSet : Cpp2IlInstructionSet
             case Arm64Mnemonic.CSINV:
                 EmitConditionalAssign(instruction.FinalOpConditionCode,
                     () => Add(address, OpCode.Move, ConvertOperand(instruction, 0), ConvertOperand(instruction, 1)),
-                    falseAddress => Add(falseAddress, OpCode.Not, ConvertOperand(instruction, 0), ConvertOperand(instruction, 2)));
+                    falseAddress => Add(falseAddress, OpCode.BitwiseNot, ConvertOperand(instruction, 0), ConvertOperand(instruction, 2)));
                 break;
             case Arm64Mnemonic.CSNEG:
                 EmitConditionalAssign(instruction.FinalOpConditionCode,
