@@ -174,7 +174,7 @@ public class X64CallingConventionResolver : BaseCallingConventionResolver
                 }
                 else
                 {
-                    args.Add(new StackOffset((i - 4) * ptrSize));
+                    args.Add(new StackOffset(0x28 + (i - 4) * ptrSize));
                 }
 
                 i++;
@@ -223,7 +223,7 @@ public class X64CallingConventionResolver : BaseCallingConventionResolver
 
             LinuxNormalRegister nreg = 0;
             LinuxFloatingRegister freg = 0;
-            var stack = 0;
+            var stack = ptrSize;
 
             void AddParameter(ParameterAnalysisContext? par)
             {

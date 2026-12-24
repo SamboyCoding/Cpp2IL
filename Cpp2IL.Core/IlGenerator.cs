@@ -152,7 +152,8 @@ public static class IlGenerator
             if (lastInstruction.OpCode == OpCode.ConditionalJump)
             {
                 var trueTarget = TryResolveJumpTargetBlock(lastInstruction, context.ControlFlowGraph);
-                var falseSuccessor = block.Successors.FirstOrDefault(s => s != trueTarget && s != context.ControlFlowGraph.ExitBlock);
+                var falseSuccessor = block.Successors.FirstOrDefault(s => s != trueTarget && s != context.ControlFlowGraph.ExitBlock)
+                    ?? (trueTarget != null && trueTarget != context.ControlFlowGraph.ExitBlock && block.Successors.Contains(trueTarget) ? trueTarget : null);
                 if (falseSuccessor == null) continue;
                 var bridge = new CilInstruction(CilOpCodes.Br, new CilInstructionLabel());
                 definition.CilMethodBody!.Instructions.Add(bridge);
@@ -306,6 +307,16 @@ public static class IlGenerator
                     LoadOperand(target.Index, method, locals, writeLine);
                     LoadOperand(instruction.Operands[1], method, locals, writeLine, stored);
                     instructions.Add(CilOpCodes.Stelem, stored.ToTypeSignature().ToTypeDefOrRef());
+                    break;
+                }
+
+                if (instruction.Operands[0] is MemoryOperand { Index: null, Addend: 0, Scale: 0, Base: LocalVariable { Type: ByRefTypeAnalysisContext { ElementType: { } referent } } byRefTarget })
+                {
+                    LoadLocal(byRefTarget, method, locals);
+                    LoadOperand(instruction.Operands[1], method, locals, writeLine, referent);
+                    instructions.Add(referent.IsValueType
+                        ? new CilInstruction(CilOpCodes.Stobj, referent.ToTypeSignature().ToTypeDefOrRef())
+                        : new CilInstruction(CilOpCodes.Stind_Ref));
                     break;
                 }
 
@@ -948,7 +959,13 @@ public static class IlGenerator
         switch (operand)
         {
             case LocalVariable local:
-                instructions.Add(CilOpCodes.Stloc, locals[local]);
+                var storeParam = local.ParameterIndex >= 0 && local.ParameterIndex < method.Parameters.Count
+                    ? method.Parameters[local.ParameterIndex]
+                    : method.Parameters.FirstOrDefault(p => p.Name == local.Name);
+                if (storeParam != null)
+                    instructions.Add(CilOpCodes.Starg, storeParam);
+                else
+                    instructions.Add(CilOpCodes.Stloc, locals[local]);
                 break;
 
             case FieldReference field:
@@ -988,7 +1005,19 @@ public static class IlGenerator
                 if (memory.Index == null && memory.Addend == 0 && memory.Scale == 0
                     && memory.Base is LocalVariable local2)
                 {
-                    // Can pointer assignments just be ignored because it's C#? (Move [local], 123)
+                    if (local2.Type is ByRefTypeAnalysisContext { ElementType: { } storeReferent })
+                    {
+                        var byRefScratch = new CilLocalVariable(storeReferent.ToTypeSignature());
+                        method.CilMethodBody!.LocalVariables.Add(byRefScratch);
+                        instructions.Add(CilOpCodes.Stloc, byRefScratch);
+                        LoadLocal(local2, method, locals);
+                        instructions.Add(CilOpCodes.Ldloc, byRefScratch);
+                        instructions.Add(storeReferent.IsValueType
+                            ? new CilInstruction(CilOpCodes.Stobj, storeReferent.ToTypeSignature().ToTypeDefOrRef())
+                            : new CilInstruction(CilOpCodes.Stind_Ref));
+                        break;
+                    }
+
                     instructions.Add(CilOpCodes.Stloc, locals[local2]);
                     break;
                 }
