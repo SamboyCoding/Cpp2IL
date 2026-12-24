@@ -6,17 +6,6 @@ using Cpp2IL.Core.Model.Contexts;
 
 namespace Cpp2IL.Core.Analysis;
 
-/// <summary>
-/// Post-SSA copy/constant cleanup. The bulk of copy and constant propagation is done earlier, in SSA,
-/// by <see cref="SsaSimplifier"/>; this pass mops up the copies that <em>destroying</em> SSA leaves
-/// behind - each phi is lowered to a <c>Move</c> on every incoming edge, so the phi's result becomes a
-/// single local with one definition per predecessor.
-///
-/// Those multiple definitions mean a value is no longer single-assignment: at the join the definitions
-/// merge, and which one reaches a use is path-dependent. So unlike <see cref="SsaSimplifier"/>, this
-/// pass cannot blindly forward a definition - it walks the CFG and refuses to carry a multiply-defined
-/// local's value across the join its other definitions merge at (where the phi used to be).
-/// </summary>
 public static class Simplifier
 {
     public static void Simplify(MethodAnalysisContext method)
@@ -182,9 +171,6 @@ public static class Simplifier
             }
         }
 
-        // Counts how many instructions define each local. A local with more than one definition is not in
-        // SSA form: at a control-flow join its value depends on which predecessor was taken, so none of its
-        // definitions may be propagated across that join - a phi would be needed there instead.
         private Dictionary<LocalVariable, int> CountDefinitions()
         {
             var counts = new Dictionary<LocalVariable, int>();

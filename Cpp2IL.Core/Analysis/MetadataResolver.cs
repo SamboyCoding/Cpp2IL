@@ -24,13 +24,10 @@ public static class MetadataResolver
     private static void ResolveStringLiteralAccessors(MethodAnalysisContext method)
     {
         var libContext = method.AppContext.LibCpp2IlContext;
+        var cfg = method.ControlFlowGraph!;
+        var definitions = AnalysisHelpers.BuildDefMap(cfg);
 
-        var definitions = new Dictionary<LocalVariable, Instruction>();
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
-            if (instruction.Destination is LocalVariable destination)
-                definitions[destination] = instruction;
-
-        foreach (var instruction in method.ControlFlowGraph.Instructions)
+        foreach (var instruction in cfg.Instructions)
         {
             if (instruction.OpCode != OpCode.Call || instruction.Operands[1] is not LocalVariable result)
                 continue;
@@ -57,13 +54,6 @@ public static class MetadataResolver
             _ => null,
         };
 
-    /// <summary>
-    /// Resolves <c>Move local, [absoluteAddress]</c> loads of IL2CPP metadata-usage globals into a
-    /// strongly-typed operand: a string literal, a <see cref="TypeAnalysisContext"/> (an Il2CppType*/
-    /// Il2CppClass* usage) or, for a MethodInfo* usage, a <see cref="RuntimeMethodInfoAnalysisContext"/>
-    /// naming the method it refers to (also used to type the local - see <see cref="LocalVariables"/>),
-    /// or likewise a <see cref="RuntimeFieldInfoAnalysisContext"/> for a FieldInfo* usage.
-    /// </summary>
     private static void ResolveMetadataUsages(MethodAnalysisContext method)
     {
         var libContext = method.AppContext.LibCpp2IlContext;
@@ -163,13 +153,6 @@ public static class MetadataResolver
         return numeric;
     }
 
-    /// <summary>
-    /// Replaces every <c>[base + addend]</c> memory operand whose base is a typed local with a
-    /// <see cref="FieldReference"/> to the field at that offset. Returns whether any operand was
-    /// resolved this pass, so the type/field fixpoint can detect convergence: as more bases become
-    /// typed (a field load types its result, which is the base of the next load), more offsets
-    /// resolve, so this is re-run until it stops finding new fields.
-    /// </summary>
     public static bool ResolveFieldOffsets(MethodAnalysisContext method)
     {
         var changed = false;
@@ -332,16 +315,6 @@ public static class MetadataResolver
         method.ControlFlowGraph.MergeCallBlocks();
     }
 
-    /// <summary>
-    /// Resolves calls whose address maps to more than one method by matching the receiver's known
-    /// type against the candidates' declaring types. Runs inside the type/field fixpoint and so
-    /// re-fires as receivers become typed - a resolved call types its return value, which can type
-    /// the receiver of a further call. Returns whether any call was resolved this pass.
-    ///
-    /// Conservative by design: it commits only when exactly one non-static candidate's declaring
-    /// type matches the receiver's type. Anything still untyped or ambiguous is left for a later
-    /// pass, or left unresolved - it never guesses.
-    /// </summary>
     public static bool ResolveAmbiguousCalls(MethodAnalysisContext method)
     {
         var changed = false;
@@ -410,21 +383,9 @@ public static class MetadataResolver
             && ReferenceEquals(c.DeclaringType, first.DeclaringType)
             && ReferenceEquals(c.ReturnType, first.ReturnType)
             && c.Parameters.Count == first.Parameters.Count
-            && SameParameterTypes(c, first));
+            && AnalysisHelpers.SameParameterTypes(c, first));
     }
 
-    private static bool SameParameterTypes(MethodAnalysisContext a, MethodAnalysisContext b)
-    {
-        for (var i = 0; i < a.Parameters.Count; i++)
-        {
-            if (!ReferenceEquals(a.Parameters[i].ParameterType, b.Parameters[i].ParameterType))
-                return false;
-        }
-
-        return true;
-    }
-
-    // Prefer operators if possible
     private static MethodAnalysisContext PreferredOf(List<MethodAnalysisContext> candidates) =>
         candidates.FirstOrDefault(c => c.Name.StartsWith("op_")) ?? candidates[0];
 
@@ -468,19 +429,14 @@ public static class MetadataResolver
         return true;
     }
 
-    /// <summary>
-    /// Resolves any Call (theoretically should always be a CallVoid) target directly after a Newobj to a constructor call.
-    /// </summary>
     public static bool ResolveConstructorCalls(MethodAnalysisContext method)
     {
-        var definitions = new Dictionary<LocalVariable, Instruction>();
-        foreach (var instruction in method.ControlFlowGraph!.Instructions)
-            if (instruction.Destination is LocalVariable definition)
-                definitions[definition] = instruction;
+        var cfg = method.ControlFlowGraph!;
+        var definitions = AnalysisHelpers.BuildDefMap(cfg);
 
         var changed = false;
 
-        foreach (var instruction in method.ControlFlowGraph.Instructions)
+        foreach (var instruction in cfg.Instructions)
         {
             if (!instruction.IsCall || instruction.Operands[0] is not Immediate callTarget)
                 continue;
@@ -548,10 +504,6 @@ public static class MetadataResolver
         return null;
     }
 
-    /// <summary>
-    /// Resolves calls whose address maps to more than one method by reading the runtime
-    /// <c>MethodInfo*</c> the caller passes in, if there is one.
-    /// </summary>
     public static bool ResolveCallsViaMethodInfo(MethodAnalysisContext method)
     {
         var changed = false;

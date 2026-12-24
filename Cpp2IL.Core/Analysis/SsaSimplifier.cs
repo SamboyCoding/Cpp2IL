@@ -5,9 +5,6 @@ using Cpp2IL.Core.Model.Contexts;
 
 namespace Cpp2IL.Core.Analysis;
 
-/// <summary>
-/// Copy and constant propagation, performed while the graph is still in SSA form.
-/// </summary>
 public static class SsaSimplifier
 {
     public static void Run(MethodAnalysisContext method) => Run(method.ControlFlowGraph!, method.ParameterLocals);
@@ -155,59 +152,12 @@ public static class SsaSimplifier
 
         foreach (var block in cfg.Blocks)
             foreach (var instruction in block.Instructions)
-            {
-                var destIndex = instruction.Destination is LocalVariable ? instruction.DestinationOperandIndex : -1;
-
-                for (var i = 0; i < instruction.Operands.Count; i++)
-                {
-                    if (i == destIndex)
-                        continue;
-
-                    switch (instruction.Operands[i])
-                    {
-                        case LocalVariable local:
-                            reads.Add(local);
-                            break;
-                        case MemoryOperand memory:
-                            if (memory.Base is LocalVariable baseLocal)
-                                reads.Add(baseLocal);
-                            if (memory.Index is LocalVariable indexLocal)
-                                reads.Add(indexLocal);
-                            break;
-                        case FieldReference { Local: { } fieldLocal }:
-                            reads.Add(fieldLocal);
-                            break;
-                        case AddressOf { Target: LocalVariable addressed }:
-                            reads.Add(addressed);
-                            break;
-                        case AddressOf { Target: ArrayAccess addressedArray }:
-                            reads.Add(addressedArray.Array);
-                            if (addressedArray.Index is LocalVariable addressedIndex)
-                                reads.Add(addressedIndex);
-                            break;
-                        case ArrayAccess array:
-                            reads.Add(array.Array);
-                            if (array.Index is LocalVariable arrayIndex)
-                                reads.Add(arrayIndex);
-                            break;
-                        case ArrayLength length:
-                            reads.Add(length.Array);
-                            break;
-                    }
-                }
-            }
+                foreach (var used in instruction.EnumerateReadLocals())
+                    reads.Add(used);
 
         return reads;
     }
 
-    // Pure values that are safe to duplicate across uses: other locals (copies) and constants. Memory
-    // and field loads are excluded so a load is never re-executed; they are handled post-SSA instead.
     private static bool IsForwardable(IOperand value) =>
-        value switch
-        {
-            LocalVariable => true,
-            MemoryOperand => false,
-            FieldReference => false,
-            _ => true
-        };
+        value is not (MemoryOperand or FieldReference);
 }

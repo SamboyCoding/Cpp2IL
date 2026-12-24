@@ -294,17 +294,7 @@ public static class InterfaceDispatchRecovery
         if (!merge.Predecessors.Contains(head))
             merge.Predecessors.Add(head);
 
-        foreach (var block in region)
-        {
-            foreach (var successor in block.Successors)
-                successor.Predecessors.Remove(block);
-            foreach (var predecessor in block.Predecessors)
-                predecessor.Successors.Remove(block);
-
-            block.Successors.Clear();
-            block.Predecessors.Clear();
-            cfg.Blocks.Remove(block);
-        }
+        AnalysisHelpers.DetachAndRemoveBlocks(cfg, region);
     }
 
     // The region has to be closed, so nothing else may enter or leave it
@@ -356,16 +346,8 @@ public static class InterfaceDispatchRecovery
                 if (ReferenceEquals(instruction, slowCall))
                     continue;
 
-                var harmless = instruction.OpCode switch
-                {
-                    OpCode.Nop or OpCode.Jump or OpCode.ConditionalJump or OpCode.Phi => true,
-                    OpCode.Move or OpCode.Add or OpCode.Subtract or OpCode.Multiply or OpCode.Divide or OpCode.Modulo
-                        or OpCode.ShiftLeft or OpCode.ShiftRight or OpCode.And or OpCode.Or or OpCode.Xor
-                        or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate
-                        or (>= OpCode.CheckEqual and <= OpCode.CheckLessOrEqual)
-                        => instruction.Destination is LocalVariable,
-                    _ => false,
-                };
+                var harmless = instruction.OpCode is OpCode.Nop or OpCode.Jump or OpCode.ConditionalJump or OpCode.Phi
+                    || (AnalysisHelpers.IsPureOpCode(instruction.OpCode) && instruction.Destination is LocalVariable);
 
                 if (!harmless)
                     return false;
@@ -445,30 +427,8 @@ public static class InterfaceDispatchRecovery
     }
 
     private static bool Uses(Instruction instruction, HashSet<LocalVariable> candidates)
-        => UsedLocals(instruction).Any(candidates.Contains);
+        => instruction.EnumerateReadLocals().Any(candidates.Contains);
 
     private static IEnumerable<LocalVariable> UsedLocals(Instruction instruction)
-    {
-        for (var i = 0; i < instruction.Operands.Count; i++)
-        {
-            if (ReferenceEquals(instruction.Operands[i], instruction.Destination))
-                continue;
-
-            switch (instruction.Operands[i])
-            {
-                case LocalVariable local:
-                    yield return local;
-                    break;
-                case AddressOf { Target: LocalVariable addressed }:
-                    yield return addressed;
-                    break;
-                case MemoryOperand memory:
-                    if (memory.Base is LocalVariable baseLocal)
-                        yield return baseLocal;
-                    if (memory.Index is LocalVariable indexLocal)
-                        yield return indexLocal;
-                    break;
-            }
-        }
-    }
+        => instruction.EnumerateReadLocals();
 }

@@ -75,7 +75,7 @@ public static class InternalCallGuardRemover
         if (!TryCollectRegion(cfg, guard, resolveBlock, merge, resolve, out var region, out var cacheAddress))
             return RewriteInPlace(cfg, resolve, pointer);
 
-        MetadataInitGuardRemover.Excise(cfg, guard, resolveBlock, merge, region);
+        AnalysisHelpers.ExciseRegion(cfg, guard, resolveBlock, merge, region);
 
         RewriteCacheReads(cfg, cacheAddress, pointer);
         return true;
@@ -137,16 +137,8 @@ public static class InternalCallGuardRemover
     }
 
     private static bool IsAllowedInGuardRegion(Instruction instruction) =>
-        instruction.OpCode switch
-        {
-            OpCode.Nop or OpCode.Jump or OpCode.ConditionalJump or OpCode.Phi or OpCode.Throw or OpCode.Return or OpCode.Interrupt => true,
-            OpCode.Move or OpCode.Add or OpCode.Subtract or OpCode.Multiply or OpCode.Divide or OpCode.Modulo
-                or OpCode.ShiftLeft or OpCode.ShiftRight or OpCode.And or OpCode.Or or OpCode.Xor
-                or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate
-                or (>= OpCode.CheckEqual and <= OpCode.CheckLessOrEqual)
-                => instruction.Destination is LocalVariable,
-            _ => false,
-        };
+        instruction.OpCode is OpCode.Nop or OpCode.Jump or OpCode.ConditionalJump or OpCode.Phi or OpCode.Throw or OpCode.Return or OpCode.Interrupt
+        || (AnalysisHelpers.IsPureOpCode(instruction.OpCode) && instruction.Destination is LocalVariable);
 
     private static void RewriteCacheReads(ISILControlFlowGraph cfg, long cacheAddress, RuntimeMethodInfoAnalysisContext pointer)
     {

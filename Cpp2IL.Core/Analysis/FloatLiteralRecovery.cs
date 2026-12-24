@@ -5,10 +5,6 @@ using Cpp2IL.Core.Model.Contexts;
 
 namespace Cpp2IL.Core.Analysis;
 
-/// <summary>
-/// Recovers literals which are being put into float fields/used as float constants,
-/// converting them from their uint bit patterns into actual float/double literals.
-/// </summary>
 public static class FloatLiteralRecovery
 {
     public static void Run(MethodAnalysisContext method)

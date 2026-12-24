@@ -14,11 +14,7 @@ public static class DelegateInvokeRecovery
         var cfg = method.ControlFlowGraph!;
         var invokeImplOffset = Il2CppRuntimeOffsets.DelegateInvokeImpl(method.AppContext);
 
-        var definitions = new Dictionary<LocalVariable, Instruction>();
-        foreach (var block in cfg.Blocks)
-            foreach (var instruction in block.Instructions)
-                if (instruction.Destination is LocalVariable dst)
-                    definitions[dst] = instruction;
+        var definitions = AnalysisHelpers.BuildDefMap(cfg);
 
         foreach (var block in cfg.Blocks)
         {

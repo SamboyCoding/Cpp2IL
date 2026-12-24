@@ -15,13 +15,16 @@ public static class LocalVariables
         var cfg = method.ControlFlowGraph!;
         var instructions = cfg.Instructions;
 
-        // Get all registers
+        var registerSet = new HashSet<Register>();
         var registers = new List<Register>();
         foreach (var instruction in instructions)
-            registers.AddRange(GetRegisters(instruction));
-
-        // Remove duplicates
-        registers = registers.Distinct().ToList();
+        {
+            foreach (var reg in GetRegisters(instruction))
+            {
+                if (registerSet.Add(reg))
+                    registers.Add(reg);
+            }
+        }
 
         // Map those to locals
         var locals = new Dictionary<Register, LocalVariable>();
@@ -211,17 +214,6 @@ public static class LocalVariables
         return registers;
     }
 
-    /// <summary>
-    /// Resolves field accesses and propagates types together, to a fixpoint, while the method is
-    /// still in SSA form (every local has a single, version-stable definition).
-    ///
-    /// The two are mutually enabling and so cannot be ordered as separate passes: a typed base lets
-    /// <see cref="MetadataResolver.ResolveFieldOffsets"/> turn <c>[base + offset]</c> into a
-    /// <see cref="FieldReference"/>, a resolved field load types its result with the field's type,
-    /// and that result is in turn the base of the next access (directly, or after flowing through
-    /// moves/phis). Both steps are monotonic - each only ever resolves an operand or fills a
-    /// previously-unknown type - so the loop converges.
-    /// </summary>
     public static void ResolveTypesAndFields(MethodAnalysisContext method)
     {
         PropagateFromParameters(method);
@@ -263,10 +255,6 @@ public static class LocalVariables
         }
     }
 
-    // A type-metadata global load (Move local, typeof(T)) puts the runtime class pointer for T into
-    // the local - an Il2CppClass*, not an instance of T. That is known exactly from the instruction,
-    // so it is seeded as ground truth (overriding any prior guess) before the inference fixpoint,
-    // rather than letting a monotonic pass first mistype the local as T itself.
     private static void SeedRuntimeClassTypes(MethodAnalysisContext method)
     {
         foreach (var instruction in method.ControlFlowGraph!.Instructions)
@@ -301,10 +289,6 @@ public static class LocalVariables
             _ => null,
         };
 
-    // A method/field-metadata global load (Move local, methodof(M) / fieldof(F)) puts a MethodInfo*
-    // or FieldInfo* into the local. MetadataResolver already resolved the address to a context naming
-    // the member; that same context is the local's type (a runtime handle, recoverable via its
-    // RepresentedMethod/RepresentedField).
     private static void SeedMethodInfoTypes(MethodAnalysisContext method)
     {
         foreach (var instruction in method.ControlFlowGraph!.Instructions)
@@ -318,8 +302,6 @@ public static class LocalVariables
         }
     }
 
-    // A comparison (CheckEqual, CheckLess, ...) writes a 0/1 result into its destination, so that local
-    // is a System.Boolean regardless of what the compared operands are.
     private static void SeedComparisonResults(MethodAnalysisContext method)
     {
         var booleanType = method.AppContext.SystemTypes.SystemBooleanType;
@@ -369,8 +351,6 @@ public static class LocalVariables
         return changed;
     }
 
-    // Fills in a local's type only when it is currently unknown, keeping propagation monotonic (a
-    // type, once set, is never changed) so the fixpoint terminates. Returns whether it set anything.
     private static bool SetTypeIfUnknown(LocalVariable local, TypeAnalysisContext? type)
     {
         if (type == null || local.Type != null)

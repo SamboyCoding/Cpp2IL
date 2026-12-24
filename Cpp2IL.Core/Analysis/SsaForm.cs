@@ -6,23 +6,11 @@ using Cpp2IL.Core.Model.Contexts;
 
 namespace Cpp2IL.Core.Analysis;
 
-/// <summary>
-/// Converts the control flow graph into and out of minimal SSA form, following the standard
-/// Cytron et al. algorithm: phi functions are inserted at the iterated dominance frontiers of
-/// each variable's definition sites, and the registers are then renamed (versioned) via a
-/// pre-order walk of the dominator tree.
-///
-/// Variables are <see cref="Register"/>s, identified by <see cref="Register.Number"/>. Version
-/// -1 represents the value on entry to the method (parameters / live-in values); real
-/// definitions are numbered from 1 upwards.
-/// </summary>
+// Cytron et al. minimal SSA construction and destruction
 public class SsaForm
 {
-    // Per-register version stack (top = current version in the current dominator-tree path).
     private readonly Dictionary<int, Stack<Register>> _stacks = new();
-    // Per-register last-assigned version number.
     private readonly Dictionary<int, int> _counter = new();
-    // An unversioned representative register per number, used to build phi nodes and the entry value.
     private readonly Dictionary<int, Register> _repr = new();
 
     public static void Build(MethodAnalysisContext method)
@@ -225,11 +213,6 @@ public class SsaForm
         return defSites;
     }
 
-    /// <summary>
-    /// Inserts an unresolved phi node at the top of <paramref name="block"/> with one source slot
-    /// per predecessor (positionally aligned to <see cref="Block.Predecessors"/>). The destination
-    /// and source placeholders are versioned later during renaming.
-    /// </summary>
     private void InsertPhiSkeleton(Block block, int regNumber)
     {
         var register = _repr[regNumber];
@@ -337,10 +320,6 @@ public class SsaForm
         }
     }
 
-    /// <summary>
-    /// The version of <paramref name="regNumber"/> currently in scope, or the entry value
-    /// (version -1) if it has not been defined on the current path.
-    /// </summary>
     private Register CurrentVersion(int regNumber)
     {
         if (_stacks.TryGetValue(regNumber, out var stack) && stack.Count > 0)
@@ -512,10 +491,6 @@ public class SsaForm
         return moves;
     }
 
-    /// <summary>
-    /// Inserts <paramref name="moves"/> at the end of <paramref name="block"/>, but before any
-    /// trailing control-flow instruction, so the copies execute on the outgoing edge.
-    /// </summary>
     private static void InsertBeforeTerminator(Block block, List<Instruction> moves)
     {
         if (moves.Count == 0)

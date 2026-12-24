@@ -21,7 +21,7 @@ public static class EqualityBranchInverter
             if (instruction.Destination is LocalVariable destination)
                 definitions[destination] = instruction;
 
-            foreach (var local in LocalsReferencedBy(instruction))
+            foreach (var local in instruction.EnumerateAllLocals())
                 appearances[local] = (appearances.TryGetValue(local, out var count) ? count : 0) + 1;
         }
 
@@ -115,7 +115,7 @@ public static class EqualityBranchInverter
                 && candidate.IsStatic == concrete.BaseMethodContext.IsStatic
                 && ReferenceEquals(candidate.ReturnType, concrete.BaseMethodContext.ReturnType)
                 && candidate.Parameters.Count == concrete.BaseMethodContext.Parameters.Count
-                && SameParameterTypes(candidate, concrete.BaseMethodContext));
+                && AnalysisHelpers.SameParameterTypes(candidate, concrete.BaseMethodContext));
 
             return baseInverse == null
                 ? null
@@ -129,50 +129,6 @@ public static class EqualityBranchInverter
             && candidate.IsStatic == method.IsStatic
             && ReferenceEquals(candidate.ReturnType, method.ReturnType)
             && candidate.Parameters.Count == method.Parameters.Count
-            && SameParameterTypes(candidate, method));
-    }
-
-    private static bool SameParameterTypes(MethodAnalysisContext a, MethodAnalysisContext b)
-    {
-        for (var i = 0; i < a.Parameters.Count; i++)
-        {
-            if (!ReferenceEquals(a.Parameters[i].ParameterType, b.Parameters[i].ParameterType))
-                return false;
-        }
-
-        return true;
-    }
-
-    private static IEnumerable<LocalVariable> LocalsReferencedBy(Instruction instruction)
-    {
-        foreach (var operand in instruction.Operands)
-        {
-            switch (operand)
-            {
-                case LocalVariable local:
-                    yield return local;
-                    break;
-                case MemoryOperand memory:
-                    if (memory.Base is LocalVariable memoryBase)
-                        yield return memoryBase;
-                    if (memory.Index is LocalVariable memoryIndex)
-                        yield return memoryIndex;
-                    break;
-                case FieldReference field:
-                    yield return field.Local;
-                    break;
-                case ArrayAccess array:
-                    yield return array.Array;
-                    if (array.Index is LocalVariable arrayIndex)
-                        yield return arrayIndex;
-                    break;
-                case ArrayLength length:
-                    yield return length.Array;
-                    break;
-                case AddressOf { Target: LocalVariable addressed }:
-                    yield return addressed;
-                    break;
-            }
-        }
+            && AnalysisHelpers.SameParameterTypes(candidate, method));
     }
 }

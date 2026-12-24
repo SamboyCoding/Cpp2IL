@@ -25,10 +25,7 @@ public static class WriteBarrierRecovery
 
         var cfg = method.ControlFlowGraph!;
 
-        var definitions = new Dictionary<LocalVariable, ISIL.Instruction>();
-        foreach (var instruction in cfg.Instructions)
-            if (instruction.Destination is LocalVariable defined)
-                definitions[defined] = instruction;
+        var definitions = AnalysisHelpers.BuildDefMap(cfg);
 
         // collect every guarded barrier region first, as barriers can share their card-marking tail blocks
         var candidates = new List<Candidate>();
@@ -79,54 +76,8 @@ public static class WriteBarrierRecovery
         if (candidates.Count == 0)
             return;
 
-        Excise(cfg, candidates);
+        AnalysisHelpers.ExciseRegions(cfg, candidates.Select(c => (c.Guard, c.Entry, c.Merge)), new HashSet<Block>(candidates.SelectMany(c => c.Region)));
         DeadCodeEliminator.Run(cfg);
-    }
-
-    private static void Excise(ISILControlFlowGraph cfg, List<Candidate> candidates)
-    {
-        var union = new HashSet<Block>(candidates.SelectMany(c => c.Region));
-
-        // 1. Repair each merge's phis
-        foreach (var merge in candidates.Select(c => c.Merge).Distinct())
-        {
-            for (var i = merge.Predecessors.Count - 1; i >= 0; i--)
-            {
-                if (!union.Contains(merge.Predecessors[i]))
-                    continue;
-
-                foreach (var phi in merge.Instructions)
-                    if (phi.OpCode == OpCode.Phi && 1 + i < phi.Operands.Count)
-                        phi.RemoveOperandAt(1 + i);
-
-                merge.Predecessors.RemoveAt(i);
-            }
-        }
-
-        // 2. Fold each guard so it goes straight to its merge.
-        foreach (var (guard, entry, merge, _) in candidates)
-        {
-            guard.Successors.Remove(entry);
-            entry.Predecessors.Remove(guard);
-
-            var terminator = guard.Instructions[^1];
-            terminator.OpCode = OpCode.Jump;
-            terminator.SetOperands(merge);
-            guard.CalculateBlockType();
-        }
-
-        // 3. Delete the regions.
-        foreach (var block in union)
-        {
-            foreach (var successor in block.Successors)
-                successor.Predecessors.Remove(block);
-            foreach (var predecessor in block.Predecessors)
-                predecessor.Successors.Remove(block);
-
-            block.Successors.Clear();
-            block.Predecessors.Clear();
-            cfg.Blocks.Remove(block);
-        }
     }
 
     private static ulong FindBarrierFlagAddress(ApplicationAnalysisContext appContext)
@@ -333,31 +284,21 @@ public static class WriteBarrierRecovery
 
     private static bool IsBarrierInstruction(ISIL.Instruction instruction, ref bool sawBitmapStore, ref bool sawPageShift)
     {
-        switch (instruction.OpCode)
+        if (instruction.OpCode is OpCode.Nop or OpCode.Jump or OpCode.ConditionalJump)
+            return true;
+
+        if (instruction is { OpCode: OpCode.Move, Operands: [MemoryOperand { Base: LocalVariable }, ..] })
         {
-            case OpCode.Nop:
-            case OpCode.Jump:
-            case OpCode.ConditionalJump: // the interlocked retry loop
-                return true;
-
-            // the dirty-bit store into the bitmap, at a computed (register-based) address
-            case OpCode.Move when instruction.Operands is [MemoryOperand { Base: LocalVariable }, ..]:
-                sawBitmapStore = true;
-                return true;
-
-            case OpCode.ShiftRight when instruction.Operands is [LocalVariable, _, Immediate { Value: 12 }]:
-                sawPageShift = true;
-                return true;
-
-            case OpCode.Move:
-            case OpCode.Phi:
-            case OpCode.Add or OpCode.Subtract or OpCode.Multiply or OpCode.Divide or OpCode.Modulo:
-            case OpCode.ShiftLeft or OpCode.ShiftRight:
-            case OpCode.And or OpCode.Or or OpCode.Xor or OpCode.Not or OpCode.BitwiseNot or OpCode.Negate:
-            case >= OpCode.CheckEqual and <= OpCode.CheckLessOrEqual:
-                return instruction.Operands is [LocalVariable, ..]; // computes into a local, no side effects
+            sawBitmapStore = true;
+            return true;
         }
 
-        return false;
+        if (instruction is { OpCode: OpCode.ShiftRight, Operands: [LocalVariable, _, Immediate { Value: 12 }] })
+        {
+            sawPageShift = true;
+            return true;
+        }
+
+        return AnalysisHelpers.IsPureOpCode(instruction.OpCode) && instruction.Operands is [LocalVariable, ..];
     }
 }

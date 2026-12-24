@@ -5,30 +5,14 @@ using Cpp2IL.Core.Model.Contexts;
 
 namespace Cpp2IL.Core.Analysis;
 
-/// <summary>
-/// Recovers high-level relational conditions from the explicit EFLAGS computations the lifter emits.
-///
-/// The x86 lifter models a <c>cmp</c>/<c>test</c> as a cluster of flag pseudo-registers
-/// (ZF = (a-b)==0, SF = (a-b)&lt;0, OF = signed overflow, ...) and lowers each <c>jcc</c> into a
-/// boolean expression over those flags. This pass recognises those canonical shapes for every
-/// <see cref="OpCode.ConditionalJump"/> condition and rewrites the condition's defining instruction
-/// into a single relational comparison (==, !=, &lt;, &lt;=, &gt;, &gt;=) on the original compare
-/// operands. The now-orphaned flag arithmetic is removed by the dead-code pass that runs next.
-///
-/// Runs in SSA form, where each flag/temporary has a single, version-stable definition, so the
-/// operands referenced at the branch are provably the ones captured at the compare.
-///
-/// Note: the lifter lowers the unsigned conditions (ja/jae/jb/jbe) with the same flag expressions as
-/// their signed counterparts, so they are recovered as signed comparisons too - matching the
-/// existing (signed) behaviour rather than introducing a new inaccuracy.
-/// </summary>
+// folds lifted flag arithmetic back into single relational comparisons
 public static class FlagConditionRecovery
 {
     public static void Run(MethodAnalysisContext method) => Run(method.ControlFlowGraph!);
 
     public static void Run(ISILControlFlowGraph cfg)
     {
-        var defOf = BuildDefMap(cfg);
+        var defOf = AnalysisHelpers.BuildDefMap(cfg);
 
         foreach (var block in cfg.Blocks)
         {
@@ -52,18 +36,6 @@ public static class FlagConditionRecovery
                 definition.SetOperands(definition.Operands[0], op0!, op1!);
             }
         }
-    }
-
-    private static Dictionary<LocalVariable, Instruction> BuildDefMap(ISILControlFlowGraph cfg)
-    {
-        var defs = new Dictionary<LocalVariable, Instruction>();
-
-        foreach (var block in cfg.Blocks)
-            foreach (var instruction in block.Instructions)
-                if (instruction.Destination is LocalVariable destination)
-                    defs[destination] = instruction;
-
-        return defs;
     }
 
     private static bool TryClassify(LocalVariable condition, Dictionary<LocalVariable, Instruction> defOf,
@@ -277,5 +249,5 @@ public static class FlagConditionRecovery
 
     private static LocalVariable? AsLocal(IOperand operand) => operand as LocalVariable;
 
-    private static bool IsZeroConstant(IOperand operand) => operand is Immediate { Value: 0 };
+    private static bool IsZeroConstant(IOperand operand) => AnalysisHelpers.IsZero(operand);
 }

@@ -14,14 +14,8 @@ public class DominatorInfo
 
     public DominatorInfo(ISILControlFlowGraph graph)
     {
-        // The post dominators are not actually used by anything.
-
         CalculateDominators(graph);
-        //CalculatePostDominators(graph);
-
         CalculateImmediateDominators(graph);
-        //CalculateImmediatePostDominators(graph);
-
         CalculateDominanceFrontiers(graph);
         BuildDominanceTree();
     }
@@ -123,45 +117,6 @@ public class DominatorInfo
         }
     }
 
-    private void CalculatePostDominators(ISILControlFlowGraph graph)
-    {
-        PostDominators.Clear();
-
-        foreach (var block in graph.Blocks)
-        {
-            if (block == graph.ExitBlock)
-                PostDominators[block] = [block];
-            else
-                PostDominators[block] = new HashSet<Block>(graph.Blocks);
-        }
-
-        var remaining = new Stack<Block>(((IEnumerable<Block>)graph.Blocks).Reverse());
-
-        while (remaining.Count > 0)
-        {
-            var block = remaining.Pop();
-
-            if (block.Successors.Count == 0 && block != graph.ExitBlock)
-                continue;
-
-            var tempPostDoms = block.Successors.Count == 0
-                ? new HashSet<Block>()
-                : new HashSet<Block>(PostDominators[block.Successors[0]]);
-
-            for (var i = 1; i < block.Successors.Count; i++)
-                tempPostDoms.IntersectWith(PostDominators[block.Successors[i]]);
-
-            tempPostDoms.Add(block);
-
-            if (!tempPostDoms.SetEquals(PostDominators[block]))
-            {
-                PostDominators[block] = tempPostDoms;
-                foreach (var predecessor in block.Predecessors)
-                    remaining.Push(predecessor);
-            }
-        }
-    }
-
     private void CalculateDominanceFrontiers(ISILControlFlowGraph graph)
     {
         DominanceFrontier.Clear();
@@ -186,24 +141,12 @@ public class DominatorInfo
         }
     }
 
-    private void CalculateImmediatePostDominators(ISILControlFlowGraph graph)
-    {
-        foreach (var block in graph.Blocks)
-            ImmediatePostDominators[block] = ClosestStrictDominator(block, PostDominators);
-    }
-
     private void CalculateImmediateDominators(ISILControlFlowGraph graph)
     {
         foreach (var block in graph.Blocks)
             ImmediateDominators[block] = ClosestStrictDominator(block, Dominators);
     }
 
-    /// <summary>
-    /// Returns the (post-)dominator of <paramref name="block"/> closest to it, i.e. its immediate
-    /// (post-)dominator. The strict (post-)dominators of a block form a chain under the domination
-    /// relation, so the closest one is simply the one with the largest (post-)dominator set.
-    /// Returns null for the root (entry/exit) or any block with no strict (post-)dominators.
-    /// </summary>
     private static Block? ClosestStrictDominator(Block block, Dictionary<Block, HashSet<Block>> dominators)
     {
         if (!dominators.TryGetValue(block, out var doms))

@@ -99,7 +99,7 @@ public static class ArrayRecovery
                         var storedValue = instruction.Operands[1];
                         if (storedValue is FieldReference or MemoryOperand or ArrayAccess or ArrayLength)
                             capturedMemory = true;
-                        foreach (var used in OperandLocals(storedValue))
+                        foreach (var used in Instruction.EnumerateOperandLocals(storedValue))
                             capturedLocals.Add(used);
                         index++;
                         continue;
@@ -210,21 +210,9 @@ public static class ArrayRecovery
         return memory.Scale == elementSize && offset == 0 ? memory.Index : null;
     }
 
-    private static long ElementSize(TypeAnalysisContext elementType, int pointerSize)
-    {
-        if (!elementType.IsValueType)
-            return pointerSize;
-
-        return elementType.FullName switch
-        {
-            "System.Boolean" or "System.Byte" or "System.SByte" => 1,
-            "System.Int16" or "System.UInt16" or "System.Char" => 2,
-            "System.Int32" or "System.UInt32" or "System.Single" => 4,
-            "System.Int64" or "System.UInt64" or "System.Double" => 8,
-            "System.IntPtr" or "System.UIntPtr" => pointerSize,
-            _ => 0 // struct arrays are handled by the element-address path, which sizes them from metadata
-        };
-    }
+    private static long ElementSize(TypeAnalysisContext elementType, int pointerSize) =>
+        elementType.IsEnumType ? 0
+        : AnalysisHelpers.PrimitiveSizeAndAlignment(elementType, pointerSize)?.Size ?? 0;
 
     // Recovers &array[i] over struct arrays. Struct elements are never loaded outright, the compiler
     // computes their address via lea chains and calls through it. We solve the index as a linear function
@@ -425,7 +413,7 @@ public static class ArrayRecovery
 
                 var operand = instruction.Operands[i];
 
-                foreach (var local in OperandLocals(operand))
+                foreach (var local in Instruction.EnumerateOperandLocals(operand))
                 {
                     if (!uses.TryGetValue(local, out var sites))
                         uses[local] = sites = [];
@@ -435,40 +423,5 @@ public static class ArrayRecovery
         }
 
         return uses;
-    }
-
-    private static IEnumerable<LocalVariable> OperandLocals(IOperand operand)
-    {
-        switch (operand)
-        {
-            case LocalVariable direct:
-                yield return direct;
-                break;
-            case MemoryOperand memory:
-                if (memory.Base is LocalVariable baseLocal)
-                    yield return baseLocal;
-                if (memory.Index is LocalVariable indexLocal)
-                    yield return indexLocal;
-                break;
-            case FieldReference field:
-                yield return field.Local;
-                break;
-            case ArrayAccess access:
-                yield return access.Array;
-                if (access.Index is LocalVariable accessIndexLocal)
-                    yield return accessIndexLocal;
-                break;
-            case ArrayLength length:
-                yield return length.Array;
-                break;
-            case AddressOf { Target: LocalVariable addressed }:
-                yield return addressed;
-                break;
-            case AddressOf { Target: ArrayAccess addressedArray }:
-                yield return addressedArray.Array;
-                if (addressedArray.Index is LocalVariable addressedIndex)
-                    yield return addressedIndex;
-                break;
-        }
     }
 }

@@ -236,48 +236,7 @@ public static class CopyCoalescer
 
     private static LocalVariable? Defined(Instruction instruction) => instruction.Destination as LocalVariable;
 
-    private static IEnumerable<LocalVariable> Used(Instruction instruction)
-    {
-        var destIndex = instruction.Destination is LocalVariable ? instruction.DestinationOperandIndex : -1;
-
-        for (var i = 0; i < instruction.Operands.Count; i++)
-        {
-            if (i == destIndex)
-                continue;
-
-            switch (instruction.Operands[i])
-            {
-                case LocalVariable local:
-                    yield return local;
-                    break;
-                case MemoryOperand memory:
-                    if (memory.Base is LocalVariable memoryBase)
-                        yield return memoryBase;
-                    if (memory.Index is LocalVariable memoryIndex)
-                        yield return memoryIndex;
-                    break;
-                case FieldReference field:
-                    yield return field.Local;
-                    break;
-                case ArrayAccess array:
-                    yield return array.Array;
-                    if (array.Index is LocalVariable arrayIndex)
-                        yield return arrayIndex;
-                    break;
-                case ArrayLength length:
-                    yield return length.Array;
-                    break;
-                case AddressOf { Target: LocalVariable addressed }:
-                    yield return addressed;
-                    break;
-                case AddressOf { Target: ArrayAccess addressedArray }:
-                    yield return addressedArray.Array;
-                    if (addressedArray.Index is LocalVariable addressedIndex)
-                        yield return addressedIndex;
-                    break;
-            }
-        }
-    }
+    private static IEnumerable<LocalVariable> Used(Instruction instruction) => instruction.EnumerateReadLocals();
 
     private static void Rewrite(ISILControlFlowGraph cfg, DisjointSet groups)
     {
