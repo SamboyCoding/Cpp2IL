@@ -1,10 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Text;
 using Cpp2IL.Core.Api;
-using Cpp2IL.Core.Extensions;
 using Cpp2IL.Core.Logging;
 using Cpp2IL.Core.Model.Contexts;
 using Cpp2IL.Core.Utils;
@@ -93,12 +91,6 @@ public class IsilDumpOutputFormat : Cpp2IlOutputFormat
         while (ultimateDeclaringType.DeclaringType != null)
             ultimateDeclaringType = ultimateDeclaringType.DeclaringType;
 
-        var namespaceSplit = ultimateDeclaringType.Namespace!.Split('.');
-        namespaceSplit = namespaceSplit
-            .Peek(n => MiscUtils.InvalidPathChars.ForEach(c => n = n.Replace(c, '_')))
-            .Select(n => MiscUtils.InvalidPathElements.Contains(n) ? $"__illegalwin32name_{n}__" : n)
-            .ToArray();
-
         //Ok so we have the namespace directory. Now we need to join all the declaring type hierarchy together for a filename.
         var declaringTypeHierarchy = new List<string>();
         var declaringType = type.DeclaringType;
@@ -114,20 +106,17 @@ public class IsilDumpOutputFormat : Cpp2IlOutputFormat
         //Join the hierarchy together with _NestedType_ separators
         string filename;
         if (declaringTypeHierarchy.Count > 0)
-            filename = $"{string.Join("_NestedType_", declaringTypeHierarchy)}_NestedType_{type.Name}.txt";
+            filename = $"{string.Join("_NestedType_", declaringTypeHierarchy)}_NestedType_{type.Name}";
         else
-            filename = $"{type.Name}.txt";
+            filename = type.Name;
 
         //Get directory from assembly root + namespace
-        var directory = Path.Combine(namespaceSplit.Prepend(assemblyDir).ToArray());
+        var directory = Path.Combine(assemblyDir, ultimateDeclaringType.NamespaceAsSubdirs);
         if (!Directory.Exists(directory))
             Directory.CreateDirectory(directory);
 
-        //Clean up the filename
-        MiscUtils.InvalidPathChars.ForEach(c => filename = filename.Replace(c, '_'));
-
         //Combine the directory and filename
-        return Path.Combine(directory, filename);
+        return Path.Combine(directory, MiscUtils.CleanPathElement(filename) + ".txt");
     }
 
     private static void WriteTypeDump(string outputRoot, TypeAnalysisContext type, string typeDump, string assemblyNameClean)
