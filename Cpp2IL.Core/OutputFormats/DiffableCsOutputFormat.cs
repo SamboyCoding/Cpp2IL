@@ -65,7 +65,7 @@ public class DiffableCsOutputFormat : Cpp2IlOutputFormat
                 if (type is InjectedTypeAnalysisContext)
                     continue;
 
-                var path = Path.Combine(asmPath, type.NamespaceAsSubdirs, MiscUtils.CleanPathElement(type.Name + ".cs"));
+                var path = Path.Combine(asmPath, type.NamespaceAsSubdirs, MiscUtils.CleanPathElement(type.Name) + ".cs");
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
                 var stringWriter = new StringWriter();

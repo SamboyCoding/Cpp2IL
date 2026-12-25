@@ -13,8 +13,8 @@ public static class MiscUtils
 {
     public static readonly List<char> InvalidPathChars = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
-    public static readonly HashSet<string> InvalidPathElements =
-    [
+    public static readonly HashSet<string> InvalidPathElements = new(StringComparer.OrdinalIgnoreCase)
+    {
         "CON",
         "PRN",
         "AUX",
@@ -37,7 +37,7 @@ public static class MiscUtils
         "LPT7",
         "LPT8",
         "LPT9"
-    ];
+    };
 
     public static string? TryGetLiteralAt(Il2CppBinary theDll, ulong rawAddr)
     {
@@ -148,15 +148,57 @@ public static class MiscUtils
     ];
 
     /// <summary>
-    /// Returns the input string with any invalid path characters removed.
+    /// Returns the input string sanitized for use as a single file or directory path component.
     /// </summary>
     /// <param name="input">The string to clean up</param>
-    /// <returns>The input string with any characters that are invalid in the NTFS file system replaced with underscores, and additionally escaped if they collide with legacy dos device names.</returns>
+    /// <returns>The sanitized path element with invalid NTFS characters replaced, control characters and trailing dots/spaces hex-escaped, and legacy DOS device names escaped.</returns>
     public static string CleanPathElement(string input)
     {
-        InvalidPathChars.ForEach(c => input = input.Replace(c, '_'));
+        if (input.Length == 0)
+            return input;
 
-        return InvalidPathElements.Contains(input) ? $"__invalidwin32name_{input}__" : input;
+        var trailingStart = input.Length;
+        while (trailingStart > 0 && input[trailingStart - 1] is '.' or ' ')
+            trailingStart--;
+
+        var needsTransform = trailingStart < input.Length;
+        if (!needsTransform)
+        {
+            foreach (var c in input)
+            {
+                if (char.IsControl(c) || InvalidPathChars.Contains(c))
+                {
+                    needsTransform = true;
+                    break;
+                }
+            }
+        }
+
+        if (needsTransform)
+        {
+            var sb = new StringBuilder(input.Length);
+            for (var i = 0; i < input.Length; i++)
+            {
+                var c = input[i];
+                if (i >= trailingStart || char.IsControl(c))
+                    sb.Append('_').Append(((int)c).ToString("X4"));
+                else if (InvalidPathChars.Contains(c))
+                    sb.Append('_');
+                else
+                    sb.Append(c);
+            }
+
+            input = sb.ToString();
+        }
+
+        return IsReservedWin32DeviceName(input) ? $"__invalidwin32name_{input}__" : input;
+    }
+
+    private static bool IsReservedWin32DeviceName(string name)
+    {
+        var dotIndex = name.IndexOf('.');
+        var baseName = dotIndex >= 0 ? name.Substring(0, dotIndex) : name;
+        return InvalidPathElements.Contains(baseName.TrimEnd(' '));
     }
 
     public static string ToCollapsedString(this Exception ex)

@@ -200,7 +200,7 @@ public class TypeAnalysisContext : HasGenericParameters, ITypeInfoProvider, ISIL
         get
         {
             var ns = Namespace;
-            return string.IsNullOrEmpty(ns) ? "" : Path.Combine(MiscUtils.CleanPathElement(ns).Split('.'));
+            return string.IsNullOrEmpty(ns) ? "" : Path.Combine(ns.Split('.').Select(MiscUtils.CleanPathElement).ToArray());
         }
     }
 

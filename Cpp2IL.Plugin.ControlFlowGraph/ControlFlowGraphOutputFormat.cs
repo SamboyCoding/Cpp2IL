@@ -3,7 +3,6 @@ using Cpp2IL.Core.Api;
 using Cpp2IL.Core.Model.Contexts;
 using Cpp2IL.Core.Logging;
 using Cpp2IL.Core.Utils;
-using Cpp2IL.Core.Extensions;
 using System.Text;
 using Cpp2IL.Core.Graphs;
 using DotNetGraph.Core;
@@ -163,12 +162,6 @@ public class ControlFlowGraphOutputFormat : Cpp2IlOutputFormat
         while (ultimateDeclaringType.DeclaringType != null)
             ultimateDeclaringType = ultimateDeclaringType.DeclaringType;
 
-        var namespaceSplit = ultimateDeclaringType.Namespace!.Split('.');
-        namespaceSplit = namespaceSplit
-            .Peek(n => MiscUtils.InvalidPathChars.ForEach(c => n = n.Replace(c, '_')))
-            .Select(n => MiscUtils.InvalidPathElements.Contains(n) ? $"__illegalwin32name_{n}__" : n)
-            .ToArray();
-
         //Ok so we have the namespace directory. Now we need to join all the declaring type hierarchy together for a filename.
         var declaringTypeHierarchy = new List<string>();
         var declaringType = type.DeclaringType;
@@ -189,12 +182,12 @@ public class ControlFlowGraphOutputFormat : Cpp2IlOutputFormat
             filename = $"{type.Name}";
 
         //Get directory from assembly root + namespace
-        var directory = Path.Combine(namespaceSplit.Prepend(assemblyDir).ToArray());
+        var directory = Path.Combine(assemblyDir, ultimateDeclaringType.NamespaceAsSubdirs);
         if (!Directory.Exists(directory))
             Directory.CreateDirectory(directory);
 
         //Clean up the filename
-        MiscUtils.InvalidPathChars.ForEach(c => filename = filename.Replace(c, '_'));
+        filename = MiscUtils.CleanPathElement(filename);
 
         filename = Path.Combine(directory, filename);
 
@@ -211,9 +204,7 @@ public class ControlFlowGraphOutputFormat : Cpp2IlOutputFormat
             methodFileName += parameters;
         }
 
-        methodFileName += ".dot";
-
-        MiscUtils.InvalidPathChars.ForEach(c => methodFileName = methodFileName.Replace(c, '_'));
+        methodFileName = MiscUtils.CleanPathElement(methodFileName) + ".dot";
 
 
         //Combine the directory and filename
