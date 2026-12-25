@@ -218,7 +218,11 @@ public class Il2CppMetadata : ClassReadingBinaryReader
             //  - drops the token from type, field, method, parameter, property and event definitions. Tokens are rebuilt from the member's position in its image (new image fieldStart/propertyStart/eventStart/methodStart)
             //  - moves method return type and parameter count, and parameter types, into a new methodSigs blob referenced by the method's methodSigOffset
             //  - adds typeExplicitSizes, generatedMethodTypeInfos and generatedMethodTokens sections. Methods injected by IL2CPP go after all original methods and carry stored tokens
-            actualVersion = version;
+            //7.0.0a21 => v112.1 (the file still says 112)
+            //  - sizes ParameterIndex for count + 1, so that a method's parameterStart can be one past the last parameter
+            //7.0.0b1 => v113
+            //  - adds inlineArrayLength to Il2CppFieldMarshaledSize
+            actualVersion = version == 112 && unityVersion.GreaterThanOrEquals(7000, 0, 0, UnityVersionType.Alpha, 21) ? 112.1f : version;
         }
 
         LibLogger.InfoNewline($"\tUsing actual IL2CPP Metadata version {actualVersion}");
@@ -250,10 +254,10 @@ public class Il2CppMetadata : ClassReadingBinaryReader
             typeIndexSize = bytesPerInterfaceOffset - sizeof(int); //Subtract the int for the offset, the rest is the type index
             
             //v39 additionally makes parameter definitions use dynamic widths
-            // v113 reserves a non-null one-past-end parameterStart.
+            // v112.1 reserves a non-null one-past-end parameterStart.
             var parameterCount = metadataHeader.parameters.Count;
             var parameterDefinitionIndexWidth = metadataVersion >= 39
-                ? GetIndexWidth(metadataVersion >= 113 ? checked(parameterCount + 1) : parameterCount)
+                ? GetIndexWidth(metadataVersion >= 112.1f ? checked(parameterCount + 1) : parameterCount)
                 : sizeof(int);
             
             //v104 extends dynamic widths to interface, event, property, and nested type indices

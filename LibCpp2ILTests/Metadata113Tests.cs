@@ -8,26 +8,32 @@ namespace LibCpp2ILTests;
 
 public class Metadata113Tests
 {
-    // The all-ones value is reserved for null. In v113 the parameter index must
-    // also represent a method whose parameterStart is one past the last row.
+    // The all-ones value is reserved for null. From Unity 7000.0.0a21 the parameter index must
+    // also represent a method whose parameterStart is one past the last row. That release
+    // still writes version 112, as 6000.7 does without the wider index.
     [Theory]
-    [InlineData(112, 254, 1)]
-    [InlineData(112, 255, 1)]
-    [InlineData(112, 256, 2)]
-    [InlineData(112, 65534, 2)]
-    [InlineData(112, 65535, 2)]
-    [InlineData(112, 65536, 4)]
-    [InlineData(113, 254, 1)]
-    [InlineData(113, 255, 2)]
-    [InlineData(113, 256, 2)]
-    [InlineData(113, 65534, 2)]
-    [InlineData(113, 65535, 4)]
-    [InlineData(113, 65536, 4)]
-    public void ReadsMethodParameterDefaultsAndMarshaledFields(int version, int count, int width)
+    [InlineData(112, "6000.7.0f1", 254, 1)]
+    [InlineData(112, "6000.7.0f1", 255, 1)]
+    [InlineData(112, "6000.7.0f1", 256, 2)]
+    [InlineData(112, "6000.7.0f1", 65534, 2)]
+    [InlineData(112, "6000.7.0f1", 65535, 2)]
+    [InlineData(112, "6000.7.0f1", 65536, 4)]
+    [InlineData(112, "6000.7.1f1", 255, 1)]
+    [InlineData(112, "7000.0.0a21", 254, 1)]
+    [InlineData(112, "7000.0.0a21", 255, 2)]
+    [InlineData(112, "7000.0.0a23", 65535, 4)]
+    [InlineData(113, "7000.0.0b1", 254, 1)]
+    [InlineData(113, "7000.0.0b1", 255, 2)]
+    [InlineData(113, "7000.0.0b1", 256, 2)]
+    [InlineData(113, "7000.0.0b1", 65534, 2)]
+    [InlineData(113, "7000.0.0b1", 65535, 4)]
+    [InlineData(113, "7000.0.0b1", 65536, 4)]
+    public void ReadsMethodParameterDefaultsAndMarshaledFields(int version, string unityVersion, int count, int width)
     {
-        var start = version == 113 ? count : count - 1;
+        var unity = UnityVersion.Parse(unityVersion);
+        var start = unity.Major >= 7000 ? count : count - 1;
         var bytes = BuildMetadata(version, count, start, width);
-        using var metadata = Il2CppMetadata.ReadFrom(bytes, UnityVersion.Parse(version == 113 ? "7000.0.0b1" : "6000.7.0f1"));
+        using var metadata = Il2CppMetadata.ReadFrom(bytes, unity);
 
         var method = Assert.Single(metadata.methodDefs);
         Assert.Equal(start, method.parameterStart.Value);
