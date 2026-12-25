@@ -32,4 +32,11 @@ public static class Paths
         public const string GameAssembly = RootDirectory + "GameAssembly.dll";
         public const string Metadata = DataDirectory + "il2cpp_data/Metadata/global-metadata.dat";
     }
+
+    public static class SimpleV108Game
+    {
+        public const string RootDirectory = TestFilesDirectory + "Simple_6000_6_0_b1/";
+        public const string GameAssembly = RootDirectory + "GameAssembly.dll";
+        public const string Metadata = RootDirectory + "global-metadata.dat";
+    }
 }
