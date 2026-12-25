@@ -5,9 +5,9 @@ namespace LibCpp2IL.Metadata;
 public class Il2CppParameterDefinition : ReadableClass, IIl2CppTokenProvider
 {
     public int nameIndex;
-    public uint token; //Not stored from v112, computed by Il2CppMetadata
+    public uint token; //Not stored from v111, computed by Il2CppMetadata
     [Version(Max = 24)] public int customAttributeIndex;
-    public Il2CppVariableWidthIndex<Il2CppType> typeIndex; //Not stored from v112, read from the signature blob by Il2CppMetadata
+    public Il2CppVariableWidthIndex<Il2CppType> typeIndex; //Not stored from v111, read from the signature blob by Il2CppMetadata
 
     public uint Token => token;
 
@@ -16,7 +16,7 @@ public class Il2CppParameterDefinition : ReadableClass, IIl2CppTokenProvider
     public string? Name { get; private set; }
 
     /// <summary>
-    /// v112+ methods may have parameters without a parameter definition (parameterStart is null). This creates an unnamed stand-in carrying the type and token from the method signature.
+    /// v111+ methods may have parameters without a parameter definition (parameterStart is null). This creates an unnamed stand-in carrying the type and token from the method signature.
     /// </summary>
     internal static Il2CppParameterDefinition CreateUnnamed(float metadataVersion, Il2CppVariableWidthIndex<Il2CppType> typeIndex, uint token) => new()
     {
@@ -31,7 +31,7 @@ public class Il2CppParameterDefinition : ReadableClass, IIl2CppTokenProvider
     {
         nameIndex = reader.ReadInt32();
 
-        //Cache name now. v112 writes -1 for a parameter without a name.
+        //Cache name now. v111 writes -1 for a parameter without a name.
         if (nameIndex < 0)
         {
             Name = string.Empty;
@@ -43,7 +43,7 @@ public class Il2CppParameterDefinition : ReadableClass, IIl2CppTokenProvider
             reader.Position = pos;
         }
 
-        if (IsAtLeast(112))
+        if (IsAtLeast(111))
             return;
 
         token = reader.ReadUInt32();

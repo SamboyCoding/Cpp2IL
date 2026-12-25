@@ -12,7 +12,7 @@ public class Il2CppPropertyDefinition : ReadableClass, IIl2CppTokenProvider
     public Il2CppVariableWidthIndex<Il2CppMethodDefinition> set;
     public uint attrs;
     [Version(Max = 24)] public int customAttributeIndex;
-    public uint token; //Not stored from v112, computed by Il2CppMetadata
+    public uint token; //Not stored from v110, computed by Il2CppMetadata
 
     [NonSerialized] private Il2CppTypeDefinition? _type;
 
@@ -65,7 +65,7 @@ public class Il2CppPropertyDefinition : ReadableClass, IIl2CppTokenProvider
         if (IsAtMost(24f))
             customAttributeIndex = reader.ReadInt32();
 
-        if (IsLessThan(112)) //v112+: computed from the image's property start by Il2CppMetadata
+        if (IsLessThan(110)) //v110+: computed from the image's property start by Il2CppMetadata
             token = reader.ReadUInt32();
     }
 }
