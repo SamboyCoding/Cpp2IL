@@ -12,7 +12,7 @@ public class Il2CppGlobalMetadataHeader : ReadableClass
     public Il2CppGlobalMetadataSectionHeader @string; // string data for metadata
     public Il2CppGlobalMetadataSectionHeader events; // Il2CppEventDefinition
     public Il2CppGlobalMetadataSectionHeader properties; // Il2CppPropertyDefinition
-    [Version(Min = 112)] public Il2CppGlobalMetadataSectionHeader methodSigs; // return TypeIndex + compressed parameter count + parameter TypeIndex[], per method
+    [Version(Min = 111)] public Il2CppGlobalMetadataSectionHeader methodSigs; // return TypeIndex + compressed parameter count + parameter TypeIndex[], per method
     public Il2CppGlobalMetadataSectionHeader methods; // Il2CppMethodDefinition
     public Il2CppGlobalMetadataSectionHeader parameterDefaultValues; // Il2CppParameterDefaultValue
     public Il2CppGlobalMetadataSectionHeader fieldDefaultValues; // Il2CppFieldDefaultValue
@@ -69,8 +69,8 @@ public class Il2CppGlobalMetadataHeader : ReadableClass
     [Version(Min = 108)] public Il2CppGlobalMetadataSectionHeader rgctxRanges; // Il2CppTokenRangePair (token + global start + length), per image in image order
     [Version(Min = 108)] public Il2CppGlobalMetadataSectionHeader rgctxValues; // Il2CppRGCTXDefinition (byte type + int32 data)
     [Version(Min = 108)] public Il2CppGlobalMetadataSectionHeader staticConstructorTypeIndices; // TypeDefinitionIndex per eager-init type, per image in image order
-    [Version(Min = 112)] public Il2CppGlobalMetadataSectionHeader generatedMethodTypeInfos; // Il2CppGeneratedMethodTypeInfo, one per type with IL2CPP-generated methods, sorted by type index
-    [Version(Min = 112)] public Il2CppGlobalMetadataSectionHeader generatedMethodTokens; // uint32 token per generated method, in global method order
+    [Version(Min = 110)] public Il2CppGlobalMetadataSectionHeader generatedMethodTypeInfos; // Il2CppGeneratedMethodTypeInfo, one per type with IL2CPP-generated methods, sorted by type index
+    [Version(Min = 110)] public Il2CppGlobalMetadataSectionHeader generatedMethodTokens; // uint32 token per generated method, in global method order
 
 #nullable restore
 
@@ -84,7 +84,7 @@ public class Il2CppGlobalMetadataHeader : ReadableClass
         @string = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();
         events = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();
         properties = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();
-        if (IsAtLeast(112))
+        if (IsAtLeast(111))
             methodSigs = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();
         methods = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();
         parameterDefaultValues = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();
@@ -155,7 +155,7 @@ public class Il2CppGlobalMetadataHeader : ReadableClass
             rgctxValues = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();
             staticConstructorTypeIndices = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();
 
-            if (IsAtLeast(112))
+            if (IsAtLeast(110))
             {
                 generatedMethodTypeInfos = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();
                 generatedMethodTokens = reader.ReadReadableHereNoLock<Il2CppGlobalMetadataSectionHeader>();

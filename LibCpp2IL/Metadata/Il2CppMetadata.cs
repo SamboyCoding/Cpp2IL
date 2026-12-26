@@ -67,8 +67,8 @@ public class Il2CppMetadata : ClassReadingBinaryReader
 
     public int[] referencedAssemblies;
 
-    public Il2CppGeneratedMethodTypeInfo[]? GeneratedMethodTypeInfos; //v112+
-    public uint[]? GeneratedMethodTokens; //v112+
+    public Il2CppGeneratedMethodTypeInfo[]? GeneratedMethodTypeInfos; //v110+
+    public uint[]? GeneratedMethodTokens; //v110+
 
 #nullable disable
     /// <summary>
@@ -107,6 +107,12 @@ public class Il2CppMetadata : ClassReadingBinaryReader
         if (version is < 23 or > 112)
         {
             throw new FormatException("Unsupported metadata version found! We support 23-112, got " + version);
+        }
+
+        if (version == 109)
+        {
+            //108 is the last version of 6000.6 and of 6000.7.0a2, and 6000.7.0a3 is already on 110.
+            throw new FormatException("Unsupported metadata version found! No Unity release we know of uses version 109, so its layout is unknown.");
         }
 
         LibLogger.VerboseNewline($"\tIL2CPP Metadata Declares its version as {version}");
@@ -213,10 +219,15 @@ public class Il2CppMetadata : ClassReadingBinaryReader
             //  - invoker pointers, rgctx, static constructor type indices from metareg => metadata
             //  - generic method table, and method specs from codereg => metadata
             //  - generic inst index, generic method index, method pointer table index, invoker table index, adjustor thunk index all variable size
-            //6.7.0f1 => v112
-            //  - drops the token from type, field, method, parameter, property and event definitions. Tokens are rebuilt from the member's position in its image (new image fieldStart/propertyStart/eventStart/methodStart)
+            //6.7.0a3 => v110
+            //  - drops the token from type, field, method, property and event definitions. Tokens are rebuilt from the member's position in its image (new image fieldStart/propertyStart/eventStart/methodStart)
+            //  - adds generatedMethodTypeInfos and generatedMethodTokens sections. Methods injected by IL2CPP go after all original methods and carry stored tokens
+            //  - adds bits 19 and 20 to TypeDefinition bitfield
+            //6.7.0a6 => v111
             //  - moves method return type and parameter count, and parameter types, into a new methodSigs blob referenced by the method's methodSigOffset
-            //  - adds typeExplicitSizes, generatedMethodTypeInfos and generatedMethodTokens sections. Methods injected by IL2CPP go after all original methods and carry stored tokens
+            //  - drops the token and type from parameter definitions, and the return parameter token from method definitions
+            //6.7.0f1 => v112
+            //  - adds typeExplicitSizes section
             actualVersion = version;
         }
 
@@ -573,10 +584,10 @@ public class Il2CppMetadata : ClassReadingBinaryReader
                 LibLogger.VerboseNewline($"OK ({(DateTime.Now - start).TotalMilliseconds} ms)");
             }
 
-            //v112 stopped storing tokens and method signatures per member
-            if (MetadataVersion >= 112)
+            //v110 stopped storing member tokens, and v111 method signatures
+            if (MetadataVersion >= 110)
             {
-                LibLogger.Verbose("\tRebuilding member tokens and method signatures...");
+                LibLogger.Verbose(MetadataVersion >= 111 ? "\tRebuilding member tokens and method signatures..." : "\tRebuilding member tokens...");
                 start = DateTime.Now;
                 GeneratedMethodTypeInfos = ReadMetadataClassArray<Il2CppGeneratedMethodTypeInfo>(metadataHeader.generatedMethodTypeInfos);
                 GeneratedMethodTokens = metadataHeader.generatedMethodTokens.Count > 0
@@ -635,14 +646,16 @@ public class Il2CppMetadata : ClassReadingBinaryReader
     private const uint PropertyTokenType = 0x17000000;
 
     /// <summary>
-    /// v112+: rebuilds what the metadata no longer stores per member, following libil2cpp's GlobalMetadata.cpp: tokens from each member's position in its image,
-    /// method return and parameter types from the methodSigs blob, and each type's method list, which is split when IL2CPP generated some of its methods.
+    /// v110+: rebuilds what the metadata no longer stores per member, following libil2cpp's GlobalMetadata.cpp: tokens from each member's position in its image,
+    /// and each type's method list, which is split when IL2CPP generated some of its methods. From v111 also method return and parameter types from the methodSigs blob.
     /// </summary>
     private void RebuildMembersFromImages()
     {
+        var hasMethodSignatures = MetadataVersion >= 111;
         var generatedTokens = GeneratedMethodTokens!;
         var generatedMethodsStart = methodDefs.Length - generatedTokens.Length;
         var generatedByType = GeneratedMethodTypeInfos!.ToDictionary(info => info.typeIndex);
+        var reached = new bool[methodDefs.Length];
 
         foreach (var image in imageDefinitions)
         {
@@ -687,8 +700,18 @@ public class Il2CppMetadata : ClassReadingBinaryReader
                         : MethodDefTokenType | (uint)(methodIndex - image.methodStart.Value + 1);
 
                     var method = methodDefs[methodIndex];
-                    var (returnType, parameterTypes) = ReadMethodSignature(method.methodSigOffset);
-                    method.ApplySignature(returnType, parameterTypes, methodToken, parameterDefs);
+                    if (hasMethodSignatures)
+                    {
+                        var (returnType, parameterTypes) = ReadMethodSignature(method.methodSigOffset);
+                        method.ApplySignature(returnType, parameterTypes, methodToken, parameterDefs);
+                    }
+                    else
+                    {
+                        //v110 still stores the signature and the parameter tokens
+                        method.token = methodToken;
+                    }
+
+                    reached[methodIndex] = true;
                     methods[localIndex] = method;
                 }
 
@@ -696,9 +719,9 @@ public class Il2CppMetadata : ClassReadingBinaryReader
             }
         }
 
-        var unreached = methodDefs.Count(m => m.ParametersFromSignature == null);
+        var unreached = reached.Count(wasReached => !wasReached);
         if (unreached > 0)
-            throw new FormatException($"{unreached} method definitions belong to no type definition, so their tokens and signatures could not be rebuilt");
+            throw new FormatException($"{unreached} method definitions belong to no type definition, so their tokens{(hasMethodSignatures ? " and signatures" : "")} could not be rebuilt");
     }
 
     //Ref libil2cpp vm/GlobalMetadata.cpp: GetReturnType, GetParameterCount, GetParameterType
@@ -735,8 +758,8 @@ public class Il2CppMetadata : ClassReadingBinaryReader
         SetOwningContext(stringLiterals, context);
         SetOwningContext(fieldRefs, context);
 
-        //v112+ methods whose parameters have no definitions get unnamed stand-ins, which are not in parameterDefs
-        if (MetadataVersion >= 112)
+        //v111+ methods whose parameters have no definitions get unnamed stand-ins, which are not in parameterDefs
+        if (MetadataVersion >= 111)
         {
             foreach (var method in methodDefs)
             foreach (var parameter in method.ParametersFromSignature!)
