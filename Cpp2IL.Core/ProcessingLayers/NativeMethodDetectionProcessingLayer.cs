@@ -18,7 +18,7 @@ public class NativeMethodDetectionProcessingLayer : Cpp2IlProcessingLayer
     public override void Process(ApplicationAnalysisContext appContext, Action<int, int>? progressCallback = null)
     {
         var nativeMethodInfoStack = new Stack<(ulong, bool)>();
-        var cppNativeMethodsType = appContext.AssembliesByName["mscorlib"].InjectType(
+        var cppNativeMethodsType = appContext.CoreLibrary.InjectType(
             "Cpp2ILInjected",
             "CppNativeMethods",
             null,
