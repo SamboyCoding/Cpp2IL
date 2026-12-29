@@ -14,7 +14,7 @@ public class Il2CppEventDefinition : ReadableClass
     public Il2CppVariableWidthIndex<Il2CppMethodDefinition> remove;
     public Il2CppVariableWidthIndex<Il2CppMethodDefinition> raise;
     [Version(Max = 24)] public int customAttributeIndex; //Not in 24.1 or 24.2
-    public uint token; //Not stored from v112, computed by Il2CppMetadata
+    public uint token; //Not stored from v110, computed by Il2CppMetadata
 
     [NonSerialized] private Il2CppTypeDefinition? _type;
 
@@ -71,7 +71,7 @@ public class Il2CppEventDefinition : ReadableClass
         raise = Il2CppVariableWidthIndex<Il2CppMethodDefinition>.Read(reader);
         if (IsAtMost(24f))
             customAttributeIndex = reader.ReadInt32();
-        if (IsLessThan(112)) //v112+: computed from the image's event start by Il2CppMetadata
+        if (IsLessThan(110)) //v110+: computed from the image's event start by Il2CppMetadata
             token = reader.ReadUInt32();
     }
 }

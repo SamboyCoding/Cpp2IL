@@ -10,8 +10,8 @@ public class Il2CppMethodDefinition : ReadableClass
 {
     public int nameIndex;
     public Il2CppVariableWidthIndex<Il2CppTypeDefinition> declaringTypeIdx;
-    public Il2CppVariableWidthIndex<Il2CppType> returnTypeIdx; //Not stored from v112, read from the signature blob by Il2CppMetadata
-    [Version(Min = 31)] public uint returnParameterToken; //Not stored from v112, computed by Il2CppMetadata
+    public Il2CppVariableWidthIndex<Il2CppType> returnTypeIdx; //Not stored from v111, read from the signature blob by Il2CppMetadata
+    [Version(Min = 31)] public uint returnParameterToken; //Not stored from v111, computed by Il2CppMetadata
     public Il2CppVariableWidthIndex<Il2CppParameterDefinition> parameterStart;
     [Version(Max = 24)] public int customAttributeIndex;
     public Il2CppVariableWidthIndex<Il2CppGenericContainer> genericContainerIndex;
@@ -20,20 +20,20 @@ public class Il2CppMethodDefinition : ReadableClass
     [Version(Max = 24.15f)] public int delegateWrapperIndex;
     [Version(Max = 24.15f)] public int rgctxStartIndex;
     [Version(Max = 24.15f)] public int rgctxCount;
-    public uint token; //Not stored from v112, computed by Il2CppMetadata
+    public uint token; //Not stored from v110, computed by Il2CppMetadata
     public ushort flags;
     public ushort iflags;
     public ushort slot;
-    public ushort parameterCount; //Not stored from v112, read from the signature blob by Il2CppMetadata
-    [Version(Min = 112)] public int methodSigOffset;
+    public ushort parameterCount; //Not stored from v111, read from the signature blob by Il2CppMetadata
+    [Version(Min = 111)] public int methodSigOffset;
 
     /// <summary>
-    /// v112 marks a method whose return parameter has a parameter definition (at parameterStart - 1) with this iflags bit. It is stripped from <see cref="iflags"/>.
+    /// v111 marks a method whose return parameter has a parameter definition (at parameterStart - 1) with this iflags bit. It is stripped from <see cref="iflags"/>.
     /// </summary>
     internal const ushort HasReturnParameterDefFlag = 0x4000;
 
     /// <summary>
-    /// v112+: the parameters with the types and tokens from the method signature. Set by Il2CppMetadata.
+    /// v111+: the parameters with the types and tokens from the method signature. Set by Il2CppMetadata.
     /// </summary>
     internal Il2CppParameterDefinition[]? ParametersFromSignature;
 
@@ -208,7 +208,7 @@ public class Il2CppMethodDefinition : ReadableClass
 
         declaringTypeIdx = Il2CppVariableWidthIndex<Il2CppTypeDefinition>.Read(reader);
 
-        if (IsLessThan(112))
+        if (IsLessThan(111))
         {
             returnTypeIdx = Il2CppVariableWidthIndex<Il2CppType>.Read(reader);
 
@@ -232,21 +232,21 @@ public class Il2CppMethodDefinition : ReadableClass
             rgctxCount = reader.ReadInt32();
         }
 
-        if (IsLessThan(112))
+        if (IsLessThan(110))
             token = reader.ReadUInt32();
 
         flags = reader.ReadUInt16();
         iflags = reader.ReadUInt16();
         slot = reader.ReadUInt16();
 
-        if (IsLessThan(112))
+        if (IsLessThan(111))
             parameterCount = reader.ReadUInt16();
         else
             methodSigOffset = reader.ReadInt32();
     }
 
     /// <summary>
-    /// v112+: fills the fields that the metadata no longer stores per method, from the signature blob and the method's global position.
+    /// v111+: fills the fields that the metadata no longer stores per method, from the signature blob and the method's global position.
     /// </summary>
     internal void ApplySignature(Il2CppVariableWidthIndex<Il2CppType> returnType, Il2CppVariableWidthIndex<Il2CppType>[] parameterTypes, uint methodToken, Il2CppParameterDefinition[] parameterDefs)
     {

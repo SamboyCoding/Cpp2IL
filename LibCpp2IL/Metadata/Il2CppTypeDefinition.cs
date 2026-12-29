@@ -60,15 +60,15 @@ public class Il2CppTypeDefinition : ReadableClass
     // 13-16 - One of nine possible PackingSize values (0, 1, 2, 4, 8, 16, 32, 64, or 128) - the specified packing size (even for explicit layouts)
     // 17 - is_byref_like
     // 18 - has_inline_array
-    // 19 - has_idynamic_interface_castable (v112+)
-    // 20 - has_generated_methods (v112+): some of the type's methods were injected by IL2CPP and live after all original methods in the global table
+    // 19 - has_idynamic_interface_castable (v110+)
+    // 20 - has_generated_methods (v110+): some of the type's methods were injected by IL2CPP and live after all original methods in the global table
     public uint Bitfield;
-    public uint Token; //Not stored from v112, computed by Il2CppMetadata
+    public uint Token; //Not stored from v110, computed by Il2CppMetadata
 
-    public bool HasGeneratedMethods => IsAtLeast(112) && (Bitfield >> 19 & 0x1) == 1;
+    public bool HasGeneratedMethods => IsAtLeast(110) && (Bitfield >> 19 & 0x1) == 1;
 
     /// <summary>
-    /// v112+: the type's methods in type-local order. A type with generated methods keeps its original methods at <see cref="FirstMethodIdx"/> and its generated methods elsewhere, so the range is no longer contiguous. Set by Il2CppMetadata.
+    /// v110+: the type's methods in type-local order. A type with generated methods keeps its original methods at <see cref="FirstMethodIdx"/> and its generated methods elsewhere, so the range is no longer contiguous. Set by Il2CppMetadata.
     /// </summary>
     internal Il2CppMethodDefinition[]? MethodsByLocalIndex;
 
@@ -432,7 +432,7 @@ public class Il2CppTypeDefinition : ReadableClass
         InterfaceOffsetsCount = reader.ReadUInt16();
 
         Bitfield = reader.ReadUInt32();
-        if (IsLessThan(112)) //v112+: computed from the image's type start by Il2CppMetadata
+        if (IsLessThan(110)) //v110+: computed from the image's type start by Il2CppMetadata
             Token = reader.ReadUInt32();
     }
 }
