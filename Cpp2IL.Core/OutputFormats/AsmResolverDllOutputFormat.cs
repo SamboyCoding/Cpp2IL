@@ -190,7 +190,7 @@ public abstract class AsmResolverDllOutputFormat : Cpp2IlOutputFormat
 
     private List<AssemblyDefinition> BuildStubAssemblies(ApplicationAnalysisContext context)
     {
-        var corlib = context.Assemblies.First(a => a.Name == "mscorlib");
+        var corlib = context.CoreLibrary;
         MostRecentCorLib = BuildStubAssembly(corlib, null, null);
 
         // The runtime info is irrelevant because we're creating our own corlib, but AsmResolver still requires that we specify one.
@@ -201,7 +201,7 @@ public abstract class AsmResolverDllOutputFormat : Cpp2IlOutputFormat
 
         var ret = context.Assemblies
             // .AsParallel()
-            .Where(a => a.Name != "mscorlib")
+            .Where(a => a != corlib)
             .Select(a => BuildStubAssembly(a, MostRecentCorLib, runtimeContext))
             .ToList();
 

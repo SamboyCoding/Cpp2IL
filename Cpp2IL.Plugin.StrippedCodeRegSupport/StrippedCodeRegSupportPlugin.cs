@@ -40,29 +40,30 @@ public class StrippedCodeRegSupportPlugin : Cpp2IlPlugin
         //We can piggyback off BinarySearcher:
         var searcher = new BinarySearcher(binary, metadata, metadata.MethodDefinitionCount, metadata.TypeDefinitionCount);
 
-        var mscorlibs = searcher.FindAllStrings("mscorlib.dll\0").Select(idx => binary.MapRawAddressToVirtual(idx)).ToList();
+        var coreName = searcher.CoreLibraryImageName;
+        var coreNames = searcher.FindAllStrings(coreName + "\0").Select(idx => binary.MapRawAddressToVirtual(idx)).ToList();
 
-        Logger.VerboseNewline($"Found {mscorlibs.Count} occurrences of mscorlib.dll: [{string.Join(", ", mscorlibs.Select(p => p.ToString("X")))}]");
+        Logger.VerboseNewline($"Found {coreNames.Count} occurrences of {coreName}: [{string.Join(", ", coreNames.Select(p => p.ToString("X")))}]");
 
-        var pMscorlibCodegenModule = searcher.FindAllMappedWords(mscorlibs).ToList(); //CodeGenModule address will be in here
+        var pCoreCodegenModule = searcher.FindAllMappedWords(coreNames).ToList(); //CodeGenModule address will be in here
 
-        Logger.VerboseNewline($"Found {pMscorlibCodegenModule.Count} potential codegen modules for mscorlib: [{string.Join(", ", pMscorlibCodegenModule.Select(p => p.ToString("X")))}]");
+        Logger.VerboseNewline($"Found {pCoreCodegenModule.Count} potential codegen modules for {coreName}: [{string.Join(", ", pCoreCodegenModule.Select(p => p.ToString("X")))}]");
 
-        //This gives us the address of the CodeGenModule struct for mscorlib.dll, which is *somewhere* in the CodeGenModules list - near the end, but rarely AT the end.
-        var pMscorlibCodegenEntryInCodegenModulesList = searcher.FindAllMappedWords(pMscorlibCodegenModule).ToList(); //CodeGenModules list address will be in here
+        //This gives us the address of the CodeGenModule struct for the core library, which is *somewhere* in the CodeGenModules list - near the end, but rarely AT the end.
+        var pCoreCodegenEntryInCodegenModulesList = searcher.FindAllMappedWords(pCoreCodegenModule).ToList(); //CodeGenModules list address will be in here
 
         var moduleCount = (ulong)metadata.AssemblyDefinitions.Length;
 
-        for (var i = 0; i < pMscorlibCodegenEntryInCodegenModulesList.Count; i++)
+        for (var i = 0; i < pCoreCodegenEntryInCodegenModulesList.Count; i++)
         {
-            var pSomewhereInCodegenModules = pMscorlibCodegenEntryInCodegenModulesList[i];
+            var pSomewhereInCodegenModules = pCoreCodegenEntryInCodegenModulesList[i];
 
             //First, let's confirm we are inside the list
             if (!TryReadCodeGenModuleFromPointer(binary, pSomewhereInCodegenModules))
                 continue;
 
             // Next, let's find the end of the list from our known valid CodeGenModule pointer
-            if (!TryFindCodeGenModulesListFromMscorlibGoingForward(binary, pSomewhereInCodegenModules, moduleCount,
+            if (!TryFindCodeGenModulesListGoingForward(binary, pSomewhereInCodegenModules, moduleCount,
                     out var startOfCodegenModulesList, out var endOfCodegenModulesList))
             {
                 continue;
@@ -77,7 +78,7 @@ public class StrippedCodeRegSupportPlugin : Cpp2IlPlugin
         }
     }
 
-    private bool TryFindCodeGenModulesListFromMscorlibGoingForward(Il2CppBinary binary, ulong pSomewhereInCodegenModules, ulong moduleCount,
+    private bool TryFindCodeGenModulesListGoingForward(Il2CppBinary binary, ulong pSomewhereInCodegenModules, ulong moduleCount,
         out ulong startOfCodegenModulesList, out ulong endOfCodegenModulesList)
     {
         //Unlike what BinarySearcher does now, we can't walk back and keep searching for references. But we know how many modules there are,
