@@ -255,6 +255,9 @@ public static class AsmResolverAssemblyPopulator
             CopyCustomAttributes(asmContext, assembly.CustomAttributes);
             CopyCustomAttributes(asmContext.ManifestModule, assembly.ManifestModule!.CustomAttributes);
 
+            //IL2CPP stores [UnmanagedCallersOnly] as a method flag. The attribute's constructor exists only once every assembly has its methods, so it is added in this pass.
+            var unmanagedCallersOnlyConstructor = asmContext.AppContext.SystemTypes.UnmanagedCallersOnlyAttributeType?.GetExtraData<TypeDefinition>("AsmResolverType")?.GetConstructor();
+
             foreach (var type in asmContext.Types)
             {
                 if (IsTypeContextModule(type))
@@ -266,6 +269,9 @@ public static class AsmResolverAssemblyPopulator
                 {
                     var methodDef = method.GetExtraData<MethodDefinition>("AsmResolverMethod")!;
                     CopyCustomAttributes(method, methodDef.CustomAttributes);
+
+                    if (unmanagedCallersOnlyConstructor != null && method.Definition is { IsUnmanagedCallersOnly: true } && methodDef.CustomAttributes.All(a => a.Constructor != unmanagedCallersOnlyConstructor))
+                        methodDef.CustomAttributes.Add(new CustomAttribute(unmanagedCallersOnlyConstructor, new()));
 
                     var parameterDefinitions = methodDef.ParameterDefinitions;
                     foreach (var parameterAnalysisContext in method.Parameters)
@@ -386,17 +392,6 @@ public static class AsmResolverAssemblyPopulator
             var managedMethod = new MethodDefinition(methodCtx.Name, (MethodAttributes)methodCtx.Attributes, signature);
 
             managedMethod.ImplAttributes = (MethodImplAttributes)methodCtx.ImplAttributes;
-
-            if (methodCtx.Definition != null)
-            {
-                if (methodCtx.Definition.IsUnmanagedCallersOnly && typeContext.AppContext.SystemTypes.UnmanagedCallersOnlyAttributeType != null)
-                {
-                    var unmanagedCallersOnlyType = typeContext.AppContext.SystemTypes.UnmanagedCallersOnlyAttributeType.GetExtraData<TypeDefinition>("AsmResolverType");
-                    if(unmanagedCallersOnlyType != null)
-                        managedMethod.CustomAttributes.Add(new CustomAttribute((ICustomAttributeType)unmanagedCallersOnlyType.GetConstructor()!, new()));
-                }
-
-            }
 
             //Add parameter definitions if we have them so we get names, defaults, out params, etc
             foreach (var parameterDefinition in parameterDefinitions)

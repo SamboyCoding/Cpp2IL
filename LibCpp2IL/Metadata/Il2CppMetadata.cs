@@ -104,9 +104,9 @@ public class Il2CppMetadata : ClassReadingBinaryReader
         }
 
         var version = BitConverter.ToInt32(bytes, 4);
-        if (version is < 23 or > 112)
+        if (version is < 23 or > 113)
         {
-            throw new FormatException("Unsupported metadata version found! We support 23-112, got " + version);
+            throw new FormatException("Unsupported metadata version found! We support 23-113, got " + version);
         }
 
         LibLogger.VerboseNewline($"\tIL2CPP Metadata Declares its version as {version}");
@@ -217,7 +217,11 @@ public class Il2CppMetadata : ClassReadingBinaryReader
             //  - drops the token from type, field, method, parameter, property and event definitions. Tokens are rebuilt from the member's position in its image (new image fieldStart/propertyStart/eventStart/methodStart)
             //  - moves method return type and parameter count, and parameter types, into a new methodSigs blob referenced by the method's methodSigOffset
             //  - adds typeExplicitSizes, generatedMethodTypeInfos and generatedMethodTokens sections. Methods injected by IL2CPP go after all original methods and carry stored tokens
-            actualVersion = version;
+            //7.0.0a21 => v112.1 (the file still says 112)
+            //  - sizes ParameterIndex for count + 1, so that a method's parameterStart can be one past the last parameter
+            //7.0.0b1 => v113
+            //  - adds inlineArrayLength to Il2CppFieldMarshaledSize, which isn't read here
+            actualVersion = version == 112 && unityVersion.GreaterThanOrEquals(7000, 0, 0, UnityVersionType.Alpha, 21) ? 112.1f : version;
         }
 
         LibLogger.InfoNewline($"\tUsing actual IL2CPP Metadata version {actualVersion}");
@@ -249,7 +253,9 @@ public class Il2CppMetadata : ClassReadingBinaryReader
             typeIndexSize = bytesPerInterfaceOffset - sizeof(int); //Subtract the int for the offset, the rest is the type index
             
             //v39 additionally makes parameter definitions use dynamic widths
-            var parameterDefinitionIndexWidth = metadataVersion >= 39 ? GetIndexWidth(metadataHeader.parameters.Count) : sizeof(int);
+            //In v112.1 a method's parameterStart can be one past the last parameter, so that index has to fit too
+            var parameterIndexCount = metadataVersion >= 112.1f ? metadataHeader.parameters.Count + 1 : metadataHeader.parameters.Count;
+            var parameterDefinitionIndexWidth = metadataVersion >= 39 ? GetIndexWidth(parameterIndexCount) : sizeof(int);
             
             //v104 extends dynamic widths to interface, event, property, and nested type indices
             var interfaceOffsetIndexWidth = metadataVersion >= 104 ? GetIndexWidth(metadataHeader.interfaceOffsets.Count) : sizeof(int);

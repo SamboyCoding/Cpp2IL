@@ -211,6 +211,9 @@ internal static class Program
 
         var unityPlayerPath = Path.Combine(gamePath, $"{exeName}.exe");
         args.PathToMetadata = Path.Combine(gamePath, $"{exeName}_Data", "il2cpp_data", "Metadata", "global-metadata.dat");
+        // Unity 7000.0.0b1 Windows players place il2cpp_data next to the executable.
+        if (!File.Exists(args.PathToMetadata) && Directory.Exists(Path.Combine(gamePath, "il2cpp_data")))
+            args.PathToMetadata = Path.Combine(gamePath, "il2cpp_data", "Metadata", "global-metadata.dat");
 
         if (!File.Exists(args.PathToAssembly) || !File.Exists(unityPlayerPath) || !File.Exists(args.PathToMetadata))
             throw new SoftException("Invalid game-path or exe-name specified. Failed to find one of the following:\n" +

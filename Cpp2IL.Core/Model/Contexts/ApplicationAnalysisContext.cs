@@ -57,6 +57,11 @@ public class ApplicationAnalysisContext : ContextWithDataStorage
     /// </summary>
     public SystemTypesContext SystemTypes;
 
+    internal AssemblyAnalysisContext CoreLibrary =>
+        AssembliesByName.TryGetValue("System.Private.CoreLib", out var core) ? core :
+        AssembliesByName.TryGetValue("mscorlib", out var legacy) ? legacy :
+        throw new InvalidOperationException("No System.Private.CoreLib or mscorlib assembly found");
+
     /// <summary>
     /// All the managed assemblies contained within the metadata file.
     /// </summary>

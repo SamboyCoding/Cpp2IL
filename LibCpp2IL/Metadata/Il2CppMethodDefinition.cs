@@ -188,7 +188,8 @@ public class Il2CppMethodDefinition : ReadableClass
 
     public Il2CppGenericContainer? GenericContainer => genericContainerIndex.IsNull ? null : OwningContext.Metadata.GetGenericContainerFromIndex(genericContainerIndex);
     
-    public bool IsUnmanagedCallersOnly => (iflags & 0xF000) != 0;
+    //libil2cpp's kFlagIsUnmanagedCallersOnly. 0x1000 is MethodImplAttributes.InternalCall.
+    public bool IsUnmanagedCallersOnly => (iflags & 0x8000) != 0;
     
     public MethodImplAttributes MethodImplAttributes => (MethodImplAttributes)(iflags & ~0xF000);
 
