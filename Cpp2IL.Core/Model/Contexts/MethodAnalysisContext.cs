@@ -48,6 +48,8 @@ public class MethodAnalysisContext : HasGenericParameters, IMethodInfoProvider, 
     /// </summary>
     public List<Instruction>? ConvertedIsil;
 
+    public List<ResolvedExceptionRegion>? ExceptionRegions;
+
     /// <summary>
     /// All ISIL local variables.
     /// </summary>
@@ -367,7 +369,10 @@ public class MethodAnalysisContext : HasGenericParameters, IMethodInfoProvider, 
         if (ConvertedIsil.Count == 0)
             return;
 
-        ControlFlowGraph = new ISILControlFlowGraph(ConvertedIsil);
+        SwitchTableRecovery.Run(this);
+        ExceptionRegions = ExceptionTableParser.ResolveRegionsForMethod(this);
+
+        ControlFlowGraph = new ISILControlFlowGraph(ConvertedIsil, ExceptionRegions);
 
         StackAnalyzer.Analyze(this);
         DominatorInfo = new DominatorInfo(ControlFlowGraph);

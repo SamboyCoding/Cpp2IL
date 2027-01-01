@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Cpp2IL.Core.Analysis;
 using Cpp2IL.Core.ISIL;
 
 namespace Cpp2IL.Core.Graphs;
@@ -45,7 +46,7 @@ public class ISILControlFlowGraph
 
     private int idCounter;
 
-    public ISILControlFlowGraph(List<Instruction> instructions)
+    public ISILControlFlowGraph(List<Instruction> instructions, List<ResolvedExceptionRegion>? exceptionRegions = null)
     {
         EntryBlock = new Block
         {
@@ -65,7 +66,7 @@ public class ISILControlFlowGraph
             ExitBlock
         ];
 
-        Build(instructions);
+        Build(instructions, exceptionRegions);
     }
 
     private bool TryGetTargetJumpInstructionIndex(Instruction instruction, out int jumpInstructionIndex)
@@ -260,10 +261,23 @@ public class ISILControlFlowGraph
                 // Redirect predecessors to successors
                 foreach (var pred in block.Predecessors)
                 {
-                    if (pred.Instructions.Count > 0
-                        && pred.Instructions[^1] is { OpCode: OpCode.Jump or OpCode.ConditionalJump } jump
-                        && ReferenceEquals(jump.Operands[0], block))
-                        jump.SetOperand(0, jumpTarget!);
+                    if (pred.Instructions.Count > 0)
+                    {
+                        var predLast = pred.Instructions[^1];
+                        if (predLast is { OpCode: OpCode.Jump or OpCode.ConditionalJump } jump
+                            && ReferenceEquals(jump.Operands[0], block))
+                        {
+                            jump.SetOperand(0, jumpTarget!);
+                        }
+                        else if (predLast.OpCode == OpCode.Switch)
+                        {
+                            for (var oi = 1; oi < predLast.Operands.Count; oi++)
+                            {
+                                if (ReferenceEquals(predLast.Operands[oi], block))
+                                    predLast.SetOperand(oi, jumpTarget!);
+                            }
+                        }
+                    }
 
                     pred.Successors.Remove(block);
                     foreach (var succ in block.Successors)
@@ -294,8 +308,10 @@ public class ISILControlFlowGraph
 
     private bool HasJumpOperandTo(Block block) =>
         block.Predecessors.Any(pred => pred.Instructions.Count > 0
-            && pred.Instructions[^1] is { OpCode: OpCode.Jump or OpCode.ConditionalJump } jump
-            && ReferenceEquals(jump.Operands[0], block));
+            && ((pred.Instructions[^1] is { OpCode: OpCode.Jump or OpCode.ConditionalJump } jump
+                    && ReferenceEquals(jump.Operands[0], block))
+                || (pred.Instructions[^1] is { OpCode: OpCode.Switch } sw
+                    && sw.Operands.Skip(1).Any(op => ReferenceEquals(op, block)))));
 
     public void BuildUseDefLists(HashSet<Instruction>? clobberingAddressTakes = null)
     {
@@ -371,7 +387,7 @@ public class ISILControlFlowGraph
             block.CalculateBlockType();
     }
 
-    private void Build(List<Instruction> instructions)
+    private void Build(List<Instruction> instructions, List<ResolvedExceptionRegion>? exceptionRegions = null)
     {
         if (instructions == null)
             throw new ArgumentNullException(nameof(instructions));
@@ -387,6 +403,18 @@ public class ISILControlFlowGraph
 
             switch (instructions[i].OpCode)
             {
+                case OpCode.Switch:
+                    currentBlock.AddInstruction(instructions[i]);
+                    currentBlock.Dirty = true;
+                    currentBlock.CalculateBlockType();
+                    if (!isLast)
+                    {
+                        newBlock = new Block() { ID = idCounter++ };
+                        AddBlock(newBlock);
+                        currentBlock = newBlock;
+                    }
+                    break;
+
                 case OpCode.Jump:
                 case OpCode.ConditionalJump:
                 case OpCode.IndirectJump:
@@ -471,10 +499,58 @@ public class ISILControlFlowGraph
                 AddDirectedEdge(block, ExitBlock);
         }
 
+        // Preserve native exception handler regions (split at TryStart/TryEnd/HandlerStart and keep handler blocks reachable)
+        if (exceptionRegions is { Count: > 0 })
+        {
+            foreach (var region in exceptionRegions)
+            {
+                var tryStartBlk = FindBlockByInstruction(region.TryStartInsn);
+                if (tryStartBlk != null)
+                {
+                    int idx = tryStartBlk.Instructions.IndexOf(region.TryStartInsn);
+                    if (idx > 0)
+                        tryStartBlk = SplitAndCreate(tryStartBlk, idx);
+                }
+
+                var tryEndBlk = FindBlockByInstruction(region.TryEndInsn);
+                if (tryEndBlk != null)
+                {
+                    int idx = tryEndBlk.Instructions.IndexOf(region.TryEndInsn);
+                    if (idx > 0)
+                        SplitAndCreate(tryEndBlk, idx);
+                }
+
+                var handlerBlk = FindBlockByInstruction(region.HandlerStartInsn);
+                if (handlerBlk != null)
+                {
+                    int idx = handlerBlk.Instructions.IndexOf(region.HandlerStartInsn);
+                    if (idx > 0)
+                        handlerBlk = SplitAndCreate(handlerBlk, idx);
+
+                    handlerBlk.IsExceptionHandlerEntry = true;
+
+                    if (handlerBlk.Predecessors.Count == 0)
+                    {
+                        var anchor = tryStartBlk ?? EntryBlock;
+                        if (!anchor.Successors.Contains(handlerBlk))
+                            AddDirectedEdge(anchor, handlerBlk);
+                    }
+                }
+            }
+        }
+
         // Change branch targets to blocks
         foreach (var instruction in Blocks.SelectMany(block => block.Instructions))
         {
-            if (instruction.Operands.Count > 0 && instruction.Operands[0] is Instruction target)
+            if (instruction.OpCode == OpCode.Switch)
+            {
+                for (var oi = 1; oi < instruction.Operands.Count; oi++)
+                {
+                    if (instruction.Operands[oi] is Instruction swTarget)
+                        instruction.SetOperand(oi, FindBlockByInstruction(swTarget)!);
+                }
+            }
+            else if (instruction.Operands.Count > 0 && instruction.Operands[0] is Instruction target)
                 instruction.SetOperand(0, FindBlockByInstruction(target)!);
         }
     }
@@ -485,6 +561,24 @@ public class ISILControlFlowGraph
             return;
 
         var jump = block.Instructions.Last();
+
+        if (jump.OpCode == OpCode.Switch)
+        {
+            for (var oi = 1; oi < jump.Operands.Count; oi++)
+            {
+                if (jump.Operands[oi] is not Instruction swTargetInsn)
+                    continue;
+                var swDest = FindBlockByInstruction(swTargetInsn);
+                if (swDest == null)
+                    continue;
+                int swIdx = swDest.Instructions.FindIndex(instruction => instruction == swTargetInsn);
+                var swNode = SplitAndCreate(swDest, swIdx);
+                if (!block.Successors.Contains(swNode))
+                    AddDirectedEdge(block, swNode);
+            }
+            block.Dirty = false;
+            return;
+        }
 
         var targetInstruction = jump.Operands[0] as Instruction;
 

@@ -50,6 +50,9 @@ public enum OpCode
     /// <summary><c>If op 2 is true, jumps to op 1</summary>
     ConditionalJump,
 
+    /// <summary>Switches on op 1 (index): jumps to op 3+index if in range, otherwise jumps to op 2 (default)</summary>
+    Switch,
+
     /// <summary>Adds op 1 to stack pointer</summary>
     ShiftStack,
 

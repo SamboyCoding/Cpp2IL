@@ -51,7 +51,15 @@ public static class IlGenerator
         // Change branch targets to instructions
         foreach (var instruction in context.ControlFlowGraph!.Blocks.SelectMany(block => block.Instructions))
         {
-            if (instruction.Operands.Count > 0 && instruction.Operands[0] is Block target)
+            if (instruction.OpCode == OpCode.Switch)
+            {
+                for (var oi = 1; oi < instruction.Operands.Count; oi++)
+                {
+                    if (instruction.Operands[oi] is Block swTarget && swTarget.Instructions.Count > 0)
+                        instruction.SetOperand(oi, swTarget.Instructions[0]);
+                }
+            }
+            else if (instruction.Operands.Count > 0 && instruction.Operands[0] is Block target)
             {
                 if (target.Instructions.Count > 0)
                     instruction.SetOperand(0, target.Instructions[0]);
@@ -134,7 +142,8 @@ public static class IlGenerator
             if (lastInstruction.OpCode == OpCode.ConditionalJump)
             {
                 var trueTarget = TryResolveJumpTargetBlock(lastInstruction, context.ControlFlowGraph);
-                var falseSuccessor = block.Successors.FirstOrDefault(s => s != trueTarget && s != context.ControlFlowGraph.ExitBlock)
+                var falseSuccessor = block.Successors.FirstOrDefault(s => s != trueTarget && s != context.ControlFlowGraph.ExitBlock && !s.IsExceptionHandlerEntry)
+                    ?? block.Successors.FirstOrDefault(s => s != trueTarget && s != context.ControlFlowGraph.ExitBlock)
                     ?? (trueTarget != null && trueTarget != context.ControlFlowGraph.ExitBlock && block.Successors.Contains(trueTarget) ? trueTarget : null);
                 if (falseSuccessor == null) continue;
                 var bridge = new CilInstruction(CilOpCodes.Br, new CilInstructionLabel());
@@ -142,9 +151,10 @@ public static class IlGenerator
                 pendingBlockBranchFixups.Add((bridge, falseSuccessor));
             }
 
-            else if (lastInstruction.OpCode != OpCode.Jump && lastInstruction.OpCode != OpCode.Return && lastInstruction.OpCode != OpCode.IndirectJump)
+            else if (lastInstruction.OpCode != OpCode.Jump && lastInstruction.OpCode != OpCode.Return && lastInstruction.OpCode != OpCode.IndirectJump && lastInstruction.OpCode != OpCode.Switch)
             {
-                var successor = block.Successors.FirstOrDefault(s => s != context.ControlFlowGraph.ExitBlock);
+                var successor = block.Successors.FirstOrDefault(s => s != context.ControlFlowGraph.ExitBlock && !s.IsExceptionHandlerEntry)
+                    ?? block.Successors.FirstOrDefault(s => s != context.ControlFlowGraph.ExitBlock);
                 if (successor == null) continue;
                 var bridge = new CilInstruction(CilOpCodes.Br, new CilInstructionLabel());
                 definition.CilMethodBody!.Instructions.Add(bridge);
@@ -157,7 +167,46 @@ public static class IlGenerator
             var instruction = kvp.Key;
             var il = kvp.Value;
 
-            if (instruction.OpCode == OpCode.Jump || instruction.OpCode == OpCode.ConditionalJump)
+            if (instruction.OpCode == OpCode.Switch)
+            {
+                var ilSwitch = il.First(i => i.OpCode == CilOpCodes.Switch);
+                var ilDefaultBr = il.Last(i => i.OpCode == CilOpCodes.Br);
+                var labels = (IList<ICilLabel>)ilSwitch.Operand!;
+
+                for (var oi = 2; oi < instruction.Operands.Count; oi++)
+                {
+                    CilInstruction? resolved = instruction.Operands[oi] switch
+                    {
+                        Instruction targetInsn when instructionMap.TryGetValue(targetInsn, out var mapped) && mapped.Count > 0 => mapped[0],
+                        Block targetBlk => ResolveBlockEntryInstruction(targetBlk, blockEntryMap),
+                        _ => null
+                    };
+                    if (resolved == null)
+                    {
+                        context.AddWarning($"Switch case target not in ISIL to IL map: {instruction}");
+                        continue;
+                    }
+                    labels[oi - 2] = new CilInstructionLabel(resolved);
+                }
+
+                CilInstruction? defaultResolved = instruction.Operands[1] switch
+                {
+                    Instruction defInsn when instructionMap.TryGetValue(defInsn, out var mapped) && mapped.Count > 0 => mapped[0],
+                    Block defBlk => ResolveBlockEntryInstruction(defBlk, blockEntryMap),
+                    _ => null
+                };
+                if (defaultResolved != null)
+                {
+                    ilDefaultBr.Operand = new CilInstructionLabel(defaultResolved);
+                }
+                else
+                {
+                    context.AddWarning($"Switch default target not in ISIL to IL map: {instruction}");
+                    ilDefaultBr.OpCode = CilOpCodes.Nop;
+                    ilDefaultBr.Operand = null;
+                }
+            }
+            else if (instruction.OpCode == OpCode.Jump || instruction.OpCode == OpCode.ConditionalJump)
             {
                 var ilBranch = il.First(i => i.OpCode == CilOpCodes.Br || i.OpCode == CilOpCodes.Brtrue);
 
@@ -197,12 +246,142 @@ public static class IlGenerator
             branchInstruction.Operand = new CilInstructionLabel(target);
         }
 
+        // Emit ECMA-335 CilExceptionHandlers for resolved native PE/ELF exception regions
+        EmitExceptionHandlers(context, definition, body, instructionMap, factory);
+
         // Add analysis warnings
         var instructions = body.Instructions;
         foreach (var warning in context.AnalysisWarnings)
         {
             instructions.Add(CilOpCodes.Ldstr, Diagnostic("Warning: " + warning));
             instructions.Add(CilOpCodes.Call, writeLine);
+        }
+    }
+
+    private static void EmitExceptionHandlers(
+        MethodAnalysisContext context,
+        MethodDefinition definition,
+        CilMethodBody body,
+        Dictionary<Instruction, List<CilInstruction>> instructionMap,
+        CorLibTypeFactory factory)
+    {
+        if (context.ExceptionRegions is not { Count: > 0 } regions)
+            return;
+
+        var cilInsns = body.Instructions;
+        if (cilInsns.Count == 0)
+            return;
+
+        var indexByInsn = new Dictionary<CilInstruction, int>(cilInsns.Count);
+        for (var i = 0; i < cilInsns.Count; i++)
+            indexByInsn[cilInsns[i]] = i;
+
+        var exceptionTypeRef = definition.DeclaringModule != null
+            ? definition.DeclaringModule.DefaultImporter.ImportType(factory.CorLibScope.CreateTypeReference("System", "Exception"))
+            : factory.CorLibScope.CreateTypeReference("System", "Exception");
+
+        var usedRanges = new List<(int Start, int End)>();
+
+        foreach (var region in regions)
+        {
+            if (!instructionMap.TryGetValue(region.TryStartInsn, out var tryStartList) || tryStartList.Count == 0)
+                continue;
+            if (!instructionMap.TryGetValue(region.TryEndInsn, out var tryEndList) || tryEndList.Count == 0)
+                continue;
+            if (!instructionMap.TryGetValue(region.HandlerStartInsn, out var handlerStartList) || handlerStartList.Count == 0)
+                continue;
+
+            var tryStartInsn = tryStartList[0];
+            var tryEndInsn = tryEndList[0];
+            var handlerStartInsn = handlerStartList[0];
+
+            if (!indexByInsn.TryGetValue(tryStartInsn, out var tryStartIdx)
+                || !indexByInsn.TryGetValue(tryEndInsn, out var tryEndIdx)
+                || !indexByInsn.TryGetValue(handlerStartInsn, out var handlerStartIdx))
+                continue;
+
+            if (tryStartIdx >= tryEndIdx || handlerStartIdx < tryEndIdx)
+                continue;
+
+            var handlerEndIdx = cilInsns.Count;
+            for (var k = handlerStartIdx; k < cilInsns.Count; k++)
+            {
+                var code = cilInsns[k].OpCode.Code;
+                if (code is CilCode.Ret or CilCode.Throw or CilCode.Rethrow or CilCode.Endfinally or CilCode.Br or CilCode.Br_S or CilCode.Leave or CilCode.Leave_S)
+                {
+                    handlerEndIdx = k + 1;
+                    break;
+                }
+            }
+
+            if (handlerEndIdx <= handlerStartIdx || handlerEndIdx > cilInsns.Count)
+                continue;
+
+            bool overlaps = false;
+            foreach (var (s, e) in usedRanges)
+            {
+                if (tryStartIdx < e && handlerEndIdx > s)
+                {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (overlaps)
+                continue;
+
+            if (handlerEndIdx == cilInsns.Count)
+            {
+                var trailingNop = new CilInstruction(CilOpCodes.Nop);
+                cilInsns.Add(trailingNop);
+                indexByInsn[trailingNop] = cilInsns.Count - 1;
+            }
+
+            for (var k = tryStartIdx; k < tryEndIdx; k++)
+            {
+                if (cilInsns[k].OpCode.Code is CilCode.Br or CilCode.Br_S
+                    && cilInsns[k].Operand is CilInstructionLabel { Instruction: { } target }
+                    && indexByInsn.TryGetValue(target, out var tIdx)
+                    && (tIdx < tryStartIdx || tIdx >= tryEndIdx))
+                {
+                    cilInsns[k].OpCode = CilOpCodes.Leave;
+                }
+            }
+
+            CilInstruction effectiveHandlerStart = handlerStartInsn;
+            if (!region.Native.IsFinallyHint)
+            {
+                var popInsn = new CilInstruction(CilOpCodes.Pop);
+                cilInsns.Insert(handlerStartIdx, popInsn);
+                effectiveHandlerStart = popInsn;
+                handlerEndIdx++;
+                indexByInsn.Clear();
+                for (var i = 0; i < cilInsns.Count; i++)
+                    indexByInsn[cilInsns[i]] = i;
+            }
+
+            for (var k = handlerStartIdx; k < handlerEndIdx; k++)
+            {
+                if (cilInsns[k].OpCode.Code is CilCode.Br or CilCode.Br_S
+                    && cilInsns[k].Operand is CilInstructionLabel { Instruction: { } target }
+                    && indexByInsn.TryGetValue(target, out var tIdx)
+                    && (tIdx < handlerStartIdx || tIdx >= handlerEndIdx))
+                {
+                    cilInsns[k].OpCode = CilOpCodes.Leave;
+                }
+            }
+
+            var eh = new CilExceptionHandler
+            {
+                HandlerType = region.Native.IsFinallyHint ? CilExceptionHandlerType.Finally : CilExceptionHandlerType.Exception,
+                TryStart = new CilInstructionLabel(tryStartInsn),
+                TryEnd = new CilInstructionLabel(tryEndInsn),
+                HandlerStart = new CilInstructionLabel(effectiveHandlerStart),
+                HandlerEnd = new CilInstructionLabel(cilInsns[handlerEndIdx]),
+                ExceptionType = region.Native.IsFinallyHint ? null : exceptionTypeRef
+            };
+
+            body.ExceptionHandlers.Add(eh);
+            usedRanges.Add((tryStartIdx, handlerEndIdx));
         }
     }
 
@@ -460,6 +639,16 @@ public static class IlGenerator
             case OpCode.ConditionalJump:
                 LoadOperand(instruction.Operands[1], method, locals, writeLine);
                 instructions.Add(CilOpCodes.Brtrue, new CilInstructionLabel());
+                break;
+
+            case OpCode.Switch:
+                LoadOperand(instruction.Operands[0], method, locals, writeLine);
+                var caseCount = System.Math.Max(0, instruction.Operands.Count - 2);
+                var switchLabels = new List<ICilLabel>(caseCount);
+                for (var ci = 0; ci < caseCount; ci++)
+                    switchLabels.Add(new CilInstructionLabel());
+                instructions.Add(CilOpCodes.Switch, switchLabels);
+                instructions.Add(CilOpCodes.Br, new CilInstructionLabel());
                 break;
 
             case OpCode.IndirectJump:
