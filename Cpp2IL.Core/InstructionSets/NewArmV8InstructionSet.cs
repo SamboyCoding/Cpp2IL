@@ -40,6 +40,23 @@ public class NewArmV8InstructionSet : Cpp2IlInstructionSet
     // integer register 31 is SP or ZR depending on context, callers must decide which
     private static bool IsReg31(Arm64Register reg) => reg is Arm64Register.X31 or Arm64Register.W31;
 
+    private static byte GetStoreWidthBytes(Arm64Mnemonic mnemonic, Arm64Register reg) => mnemonic switch
+    {
+        Arm64Mnemonic.STRB or Arm64Mnemonic.STURB => 1,
+        Arm64Mnemonic.STRH or Arm64Mnemonic.STURH => 2,
+        _ => reg switch
+        {
+            >= Arm64Register.V0 and <= Arm64Register.V31 => 16,
+            >= Arm64Register.X0 and <= Arm64Register.X31 => 8,
+            >= Arm64Register.D0 and <= Arm64Register.D31 => 8,
+            >= Arm64Register.W0 and <= Arm64Register.W31 => 4,
+            >= Arm64Register.S0 and <= Arm64Register.S31 => 4,
+            >= Arm64Register.H0 and <= Arm64Register.H31 => 2,
+            >= Arm64Register.B0 and <= Arm64Register.B31 => 1,
+            _ => 0,
+        },
+    };
+
     public override BinarySlice GetRawBytesForMethod(MethodAnalysisContext context, bool isAttributeGenerator)
     {
         var binary = context.AppContext.Binary;
@@ -486,10 +503,13 @@ public class NewArmV8InstructionSet : Cpp2IlInstructionSet
             case Arm64Mnemonic.STUR:
             case Arm64Mnemonic.STURB:
             case Arm64Mnemonic.STURH:
-                EmitWriteback(beforeAccess: true);
-                Add(address, OpCode.Move, MemOperand(), ConvertOperand(instruction, 0));
-                EmitWriteback(beforeAccess: false);
-                break;
+                {
+                    EmitWriteback(beforeAccess: true);
+                    var storeInsn = Add(address, OpCode.Move, MemOperand(), ConvertOperand(instruction, 0));
+                    storeInsn.MemoryWriteWidth = GetStoreWidthBytes(instruction.Mnemonic, instruction.Op0Reg);
+                    EmitWriteback(beforeAccess: false);
+                    break;
+                }
             case Arm64Mnemonic.LDP:
             case Arm64Mnemonic.LDPSW:
             case Arm64Mnemonic.STP:
@@ -507,8 +527,10 @@ public class NewArmV8InstructionSet : Cpp2IlInstructionSet
 
                     if (instruction.Mnemonic == Arm64Mnemonic.STP)
                     {
-                        Add(address, OpCode.Move, MemOperand(), ConvertOperand(instruction, 0));
-                        Add(address, OpCode.Move, MemOperand(pairSize), ConvertOperand(instruction, 1));
+                        var stpFirst = Add(address, OpCode.Move, MemOperand(), ConvertOperand(instruction, 0));
+                        stpFirst.MemoryWriteWidth = (byte)pairSize;
+                        var stpSecond = Add(address, OpCode.Move, MemOperand(pairSize), ConvertOperand(instruction, 1));
+                        stpSecond.MemoryWriteWidth = (byte)pairSize;
                     }
                     else
                     {

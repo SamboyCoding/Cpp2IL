@@ -243,12 +243,20 @@ public class X86InstructionSet : Cpp2IlInstructionSet
             case Mnemonic.Cvtpd2ps: // double to float
             case Mnemonic.Cvttsd2si: // same, but double to integer
             case Mnemonic.Movdqu: // DEST[127:0] := SRC[127:0]
-                Add(instruction.IP, ISIL.OpCode.Move, ConvertOperand(instruction, 0), ConvertOperand(instruction, 1));
+            {
+                var moveInsn = Add(instruction.IP, ISIL.OpCode.Move, ConvertOperand(instruction, 0), ConvertOperand(instruction, 1));
+                if (instruction.Op0Kind == OpKind.Memory)
+                    moveInsn.MemoryWriteWidth = (byte)Math.Min(255, instruction.MemorySize.GetSize());
                 break;
+            }
             case Mnemonic.Movss: // scalar single - as a move, but a load from a constant address is a float literal
             case Mnemonic.Movsd: // scalar double
-                Add(instruction.IP, ISIL.OpCode.Move, ConvertOperand(instruction, 0), ConvertScalarFloatOperand(instruction, 1, instruction.Mnemonic == Mnemonic.Movss, context));
+            {
+                var moveInsn = Add(instruction.IP, ISIL.OpCode.Move, ConvertOperand(instruction, 0), ConvertScalarFloatOperand(instruction, 1, instruction.Mnemonic == Mnemonic.Movss, context));
+                if (instruction.Op0Kind == OpKind.Memory)
+                    moveInsn.MemoryWriteWidth = (byte)Math.Min(255, instruction.MemorySize.GetSize());
                 break;
+            }
             case Mnemonic.Cbw: // AX := sign-extend AL
                 Add(instruction.IP, ISIL.OpCode.Move, new ISIL.Register(null, X86Utils.GetRegisterName(Register.AX)),
                     new ISIL.Register(null, X86Utils.GetRegisterName(Register.AL)));
