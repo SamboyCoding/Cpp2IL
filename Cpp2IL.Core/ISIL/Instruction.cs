@@ -11,6 +11,9 @@ public class Instruction : IOperand
 {
     public int Index;
 
+    /// <summary>Byte width of a native memory store destination (0 if not a memory store or unknown).</summary>
+    public byte MemoryWriteWidth;
+
     public OpCode OpCode
     {
         get;

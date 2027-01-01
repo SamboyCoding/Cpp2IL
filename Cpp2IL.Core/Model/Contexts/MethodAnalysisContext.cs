@@ -411,6 +411,7 @@ public class MethodAnalysisContext : HasGenericParameters, IMethodInfoProvider, 
 
         CopyCoalescer.Run(this);
         Simplifier.Simplify(this);
+        CoalescedStoreRecovery.Run(this);
         FloatLiteralRecovery.Run(this);
         ArrayRecovery.Run(this);
         LocalVariables.TypeAddressedLocals(this);
