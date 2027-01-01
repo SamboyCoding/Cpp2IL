@@ -196,7 +196,7 @@ public class NewArmV8InstructionSet : Cpp2IlInstructionSet
         Instruction Add(ulong address, OpCode opCode, params List<IOperand> operands)
         {
             addresses.Add(address);
-            var newInstruction = new Instruction(instructions.Count, opCode, operands);
+            var newInstruction = new Instruction(instructions.Count, opCode, operands) { MemoryAddress = address };
             instructions.Add(newInstruction);
             return newInstruction;
         }
@@ -544,6 +544,16 @@ public class NewArmV8InstructionSet : Cpp2IlInstructionSet
 
                     var src1 = ConvertOperand(instruction, 1);
                     var src2 = ConvertOperand(instruction, 2);
+                    if (instruction.Op2Kind == Arm64OperandKind.Register
+                        && instruction.Op3Kind == Arm64OperandKind.Immediate
+                        && instruction.FinalOpShiftType is Arm64ShiftType.LSL or Arm64ShiftType.LSR or Arm64ShiftType.ASR
+                        && instruction.Op3Imm > 0)
+                    {
+                        var shifted = new Register(null, "TEMP");
+                        var shiftOp = instruction.FinalOpShiftType == Arm64ShiftType.LSL ? OpCode.ShiftLeft : OpCode.ShiftRight;
+                        Add(address, shiftOp, shifted, src2, Imm(instruction.Op3Imm));
+                        src2 = shifted;
+                    }
                     // a discarded result means this is only about the flags
                     var dest = IsReg31(instruction.Op0Reg) ? new Register(null, "TEMP") : ConvertOperand(instruction, 0);
 

@@ -11,6 +11,9 @@ public class Instruction : IOperand
 {
     public int Index;
 
+    /// <summary>Native virtual address of the instruction this ISIL instruction was lowered from (0 if synthetic).</summary>
+    public ulong MemoryAddress;
+
     public OpCode OpCode
     {
         get;
@@ -34,7 +37,7 @@ public class Instruction : IOperand
     public bool IsFallThrough =>
         OpCode switch
         {
-            OpCode.Return or OpCode.Jump or OpCode.ConditionalJump or OpCode.IndirectJump or OpCode.Throw => false,
+            OpCode.Return or OpCode.Jump or OpCode.ConditionalJump or OpCode.IndirectJump or OpCode.Switch or OpCode.Throw => false,
             _ => true
         };
 
@@ -171,6 +174,8 @@ public class Instruction : IOperand
             OpCode.ShiftStack or OpCode.Throw when _operands.Count > 0 => [_operands[0]],
 
             OpCode.Box or OpCode.NewArr => [_operands[2]],
+
+            OpCode.Switch => [_operands[0]],
 
             OpCode.Add or OpCode.Subtract or OpCode.Multiply
                 or OpCode.Divide or OpCode.Modulo or OpCode.ShiftLeft or OpCode.ShiftRight

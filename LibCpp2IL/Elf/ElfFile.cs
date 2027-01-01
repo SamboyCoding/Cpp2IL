@@ -186,6 +186,8 @@ public sealed class ElfFile : ElfStyleRelocationsBinary
 
     private ElfSectionHeaderEntry? GetSingleSection(ElfSectionEntryType type) => GetSections(type).FirstOrDefault();
 
+    public ElfSectionHeaderEntry? GetSectionByName(string name) => _elfSectionHeaderEntries.FirstOrDefault(s => s.Name == name);
+
     private ElfDynamicEntry? GetDynamicEntryOfType(ElfDynamicType type) => _dynamicSection.FirstOrDefault(d => d.Tag == type);
 
     private void ProcessRelocations()
