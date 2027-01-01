@@ -127,8 +127,9 @@ public static class Simplifier
                         }
 
                         var isSingleDef = !definitionCounts.TryGetValue(local, out var defs) || defs <= 1;
+                        var sourceMultiDef = definitionCounts.TryGetValue(source, out var srcDefs) && srcDefs > 1;
 
-                        var replaced = ReplaceLocalsUntilReassignment(block, i + 1, local, source, stopAtJoins: !isSingleDef, isSingleDef ? totalUses : int.MaxValue, useCounts);
+                        var replaced = ReplaceLocalsUntilReassignment(block, i + 1, local, source, stopAtJoins: !isSingleDef || sourceMultiDef, isSingleDef ? totalUses : int.MaxValue, useCounts);
 
                         if (!isSingleDef || replaced < totalUses)
                         {

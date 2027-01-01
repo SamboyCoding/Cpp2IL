@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Cpp2IL.Core.Graphs;
 using Cpp2IL.Core.ISIL;
 using Cpp2IL.Core.Model.Contexts;
@@ -14,6 +16,7 @@ public static class SsaSimplifier
         SimplifyTrivialPhis(cfg);
 
         // dest -> value for every forwardable copy/constant
+        var addressed = CollectAddressedLocals(cfg);
         var forwarded = new Dictionary<LocalVariable, IOperand>();
 
         foreach (var block in cfg.Blocks)
@@ -21,7 +24,8 @@ public static class SsaSimplifier
                 if (instruction.OpCode == OpCode.Move
                     && instruction.Operands[0] is LocalVariable dest
                     && !parameterLocals.Contains(dest)
-                    && IsForwardable(instruction.Operands[1]))
+                    && !addressed.Contains(dest)
+                    && IsForwardable(instruction.Operands[1], addressed))
                     forwarded[dest] = instruction.Operands[1];
 
         if (forwarded.Count == 0)
@@ -160,6 +164,77 @@ public static class SsaSimplifier
         return reads;
     }
 
-    private static bool IsForwardable(IOperand value) =>
-        value is not (MemoryOperand or FieldReference);
+    // Locals whose address is taken may be mutated indirectly through a callee or pointer store.
+    // For multi-word value types on the stack (e.g. Vector3/Rect/Matrix4x4), taking the address
+    // of the base slot also aliases overlapping sub-slots at positive offsets within the struct.
+    private static HashSet<LocalVariable> CollectAddressedLocals(ISILControlFlowGraph cfg)
+    {
+        var addressed = new HashSet<LocalVariable>();
+        var addressedStackOffsets = new List<int>();
+
+        foreach (var block in cfg.Blocks)
+            foreach (var instruction in block.Instructions)
+                foreach (var operand in instruction.Operands)
+                    if (operand is AddressOf { Target: LocalVariable target })
+                    {
+                        addressed.Add(target);
+                        if (TryParseStackSlotOffset(target.Register.Name, out var offset))
+                            addressedStackOffsets.Add(offset);
+                    }
+
+        if (addressedStackOffsets.Count > 0)
+        {
+            foreach (var block in cfg.Blocks)
+                foreach (var instruction in block.Instructions)
+                    foreach (var operand in instruction.Operands)
+                        if (operand is LocalVariable local
+                            && TryParseStackSlotOffset(local.Register.Name, out var localOffset))
+                        {
+                            foreach (var baseOffset in addressedStackOffsets)
+                            {
+                                if (localOffset >= baseOffset && localOffset < baseOffset + 64)
+                                {
+                                    addressed.Add(local);
+                                    break;
+                                }
+                            }
+                        }
+        }
+
+        return addressed;
+    }
+
+    internal static bool TryParseStackSlotOffset(string? registerName, out int offset)
+    {
+        offset = 0;
+        if (string.IsNullOrEmpty(registerName) || !registerName.StartsWith("stack_"))
+            return false;
+
+        var span = registerName.AsSpan(6);
+        var negative = span.Length > 0 && span[0] == '-';
+        if (negative)
+            span = span[1..];
+
+        if (!int.TryParse(span, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var mag))
+            return false;
+
+        offset = negative ? -mag : mag;
+        return true;
+    }
+
+    // Strict whitelist of pure values safe to forward unconditionally in SSA.
+    // Excludes MemoryOperand, FieldReference, ArrayAccess, ArrayLength, and AddressOf so
+    // mutable loads/addresses are never duplicated or reordered across intervening stores/calls.
+    private static bool IsForwardable(IOperand value, HashSet<LocalVariable> addressed) =>
+        value switch
+        {
+            LocalVariable local => !addressed.Contains(local),
+            Immediate => true,
+            FloatLiteral => true,
+            DoubleLiteral => true,
+            StringLiteral => true,
+            TypeAnalysisContext => true,
+            MethodAnalysisContext => true,
+            _ => false
+        };
 }
